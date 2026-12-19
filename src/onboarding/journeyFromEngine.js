@@ -5,6 +5,7 @@
  */
 import { computeOnboardingResult, isBill, fmtMoney, fmtDate } from "../inference/onboardingResult.js";
 import { labelStatementFull } from "../demo/labelStatement.js";
+import { DEMO_CASH } from "../demo/generateDemoData.js";
 
 export const STEPS = [1, 2, 3, 6, 12];
 const ord = (n) => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
@@ -94,6 +95,7 @@ export function engineHooks(byH, historyEnd, forecast, L = null) {
   };
   return {
     cush,
+    today: DEMO_CASH, // the sample person's bank cash; the live journey (below) replaces it with the person's own
     bills: billRows,
     snapshot: () => { const t = byH[h0].txns, inn = sum(credits(t), (x) => x.amount), out = sum(debits(t), (x) => x.amount), net = inn - out;
       return { income: fmtMoney(inn), spending: fmtMoney(out), spendLabel: "Money out (incl. EMI, card bill, SIP)", net: fmtMoney(Math.abs(net)), netLabel: net >= 0 ? "Net cash generated" : "More went out than came in",
@@ -103,13 +105,17 @@ export function engineHooks(byH, historyEnd, forecast, L = null) {
       if (h === 2) { const n = billRows(2), carried = n.filter((r) => !r[3]).length; return "<b>" + n.length + "</b> payments now show up in both months, including " + carried + " of the " + lookKeys.size + " that looked like monthly bills. Your salary arrived on the " + ord(res(2).income ? res(2).income.day : 1) + " both months."; }
       if (h === 6) { const f = find(6, "School fees"); if (!f) return null; const a = fcRaw(6, undefined, undefined), b = fcRaw(6, "6m", undefined);
         return "A " + money(f.total) + " school fee turned up in " + MONTHS_LONG[+f.last.slice(5, 7) - 1] + ". I\u2019d only seen it once, so I asked Asha whether it repeats \u2014 every 6 months, she said. I\u2019ve planned for it around " + fmtDate(addMonths(f.last, 6)) + ", which pulls the lowest point down from " + money(a.low) + " to " + money(b.low) + "."; }
+      if (h === 12 && !find(12, "ICICI Lombard")) { // the owner story has no once-a-year premium: the year's news is the school fee, now confirmed by history (backlog 808/832)
+        const f = find(12, "School fees"); if (!f || f.count < 2) return null; const c = fcRaw(12, "6m", undefined);
+        return "The " + money(f.total / f.count) + " school fee is now confirmed by history: it came " + f.count + " times, last in " + MONTHS_LONG[+f.last.slice(5, 7) - 1] + ", so it is planned every six months. The lowest point is " + money(c.low) + " around " + fmtDate(c.lowDate) + ". A full year also shows how spending changes with the seasons.";
+      }
       if (h === 12) { const ins = find(12, "ICICI Lombard"); if (!ins) return null; const c = fcRaw(12, "6m", "year");
         return "Last " + MONTHS_LONG[+ins.last.slice(5, 7) - 1] + "\u2019s " + money(ins.total) + " car-insurance premium is now visible; Asha confirmed it repeats every year, so it\u2019s in the forecast. The school fee is now confirmed by history. The lowest point falls to " + money(c.low) + "."; }
       return null;
     },
     season,
     rich: () => { const t = byH[h0].txns, one = (xs) => xs.length === 1;
-      const card = t.filter((x) => x.category === "Transfer" && /CARD/i.test(x.description)), emi = t.filter((x) => x.category === "Transfer" && /EMI|LOAN/i.test(x.description)), sip = t.filter((x) => x.category === "Investment");
+      const card = t.filter((x) => x.category === "Transfer" && /CARD/i.test(x.description)), emi = t.filter((x) => x.category === "Transfer" && /EMI|LOAN/i.test(x.description)), sip = t.filter((x) => x.category === "Investment" || (x.direction === "debit" && /\bSIP\b/i.test(x.description))); // a SIP the engine has not yet decided on (a broker debit that could also be a charge) is still a SIP to the person; it read 0 before (backlog 804 G8)
       const avg = (xs) => (xs.length ? sum(xs, (x) => x.amount) / xs.length : 0);
       return [["Credit card", "We noticed " + (one(card) ? "a payment" : card.length + " payments") + " to a credit card" + (one(card) ? "" : ", about " + money(avg(card)) + " a month") + (one(card) ? " of " + money(avg(card)) : "") + ". That statement would show what " + (one(card) ? "it" : "they") + " paid for."],
         ["Loans", "We noticed a home-loan EMI of " + money(avg(emi)) + (one(emi) ? "" : " a month") + ". The loan schedule shows what you still owe."],

@@ -3,6 +3,10 @@ import { ONB_CSS } from "./onbStyles.js";
 import * as T from "./journeyTemplates.generated.js";
 import { STEPS as JOURNEY_STEPS, buildJourney } from "./journeyFromEngine.js";
 import { patchForAnswer, REPEAT_CADENCE } from "../inference/onboardingResult.js";
+import { DEMO_MONTHS } from "../demo/demoDates.js";
+import { withPresetAnswers } from "../demo/presetAnswers.js";
+
+const MONTH_NOW = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][+DEMO_MONTHS[11].slice(5, 7) - 1]; // the month of Asha's latest statement
 
 /**
  * Onboarding + demo journey (backlog #38/#39/#70), ported screen-for-screen from
@@ -303,7 +307,7 @@ function Meet({ go }) {
       <h2>Meet Asha</h2>
       <div className="meet"><div className="avatar">A</div><div>
         <p><strong>34, works in Bengaluru.</strong> Supports her partner and daughter. Saving for a home.</p>
-        <p>Asha has just added her first statement: <strong>one month</strong>, September. Later you can watch what changes as she adds more {"\u2014"} every number is made up, every behaviour is real.</p>
+        <p>Asha has just added her first statement: <strong>one month</strong>, {MONTH_NOW}. Later you can watch what changes as she adds more {"\u2014"} every number is made up, every behaviour is real.</p>
       </div></div>
       <button className="btn big" onClick={() => go("reading")}>Read Asha{"\u2019"}s statement {"\u2192"}</button>
     </>
@@ -381,8 +385,8 @@ function Sorted({ go, d }) {  // d.toReview/d.moreToReview come from the engine 
 }
 
 /** The card for a merchant with transactions that are not fully categorised: only the missing fields, what is already known filled in. */
-const FIELD_ORDER = ["category", "subCategory", "group", "frequencyClass", "frequency", "control", "purpose", "linkedAccountId"];
-const FIELD_LABEL = { category: "What kind of money is this?", group: "Which group does it belong to?", frequencyClass: "How often does it happen?", frequency: "Repeats every", control: "Can you cut it?", purpose: "Personal or business?", linkedAccountId: "Which account is this for?" };
+const FIELD_ORDER = ["category", "subCategory", "group", "frequencyClass", "frequency", "necessity", "purpose", "linkedAccountId"];
+const FIELD_LABEL = { category: "What kind of money is this?", group: "Which group does it belong to?", frequencyClass: "How often does it happen?", frequency: "Repeats every", necessity: "Necessary or Lifestyle?", purpose: "Personal or business?", linkedAccountId: "Which account is this for?" };
 const emptyVal = (v) => v === null || v === undefined || v === "";
 function FieldsCard({ c, onSave, onSkip }) {
   const [vals, setVals] = useState({});
@@ -394,7 +398,7 @@ function FieldsCard({ c, onSave, onSkip }) {
     const next = { ...cur, [f]: v };
     if (f === "category") { next.subCategory = null; next.linkedAccountId = null; next.group = null; }
     if (f === "subCategory") next.linkedAccountId = null;
-    if (f === "frequencyClass") { next.frequency = null; next.control = null; }
+    if (f === "frequencyClass") { next.frequency = null; }
     return next;
   });
   const addGroup = () => { const name = draft.trim(); if (!name) return; pick("group", /^other$/i.test(name) ? "Others" : name); setAdding(false); setDraft(""); };
@@ -445,6 +449,10 @@ function Quick({ go, onToast, cards, onAnswer, onDone, onBack, onSeeMerchant }) 
   const [exiting, setExiting] = useState(false);
   const [changing, setChanging] = useState(false);
   const [own, setOwn] = useState("");
+  const [divName, setDivName] = useState(null); // the company name typed on a dividend card; null keeps the suggestion
+  const [mergeName, setMergeName] = useState(null); // the name typed on a "same merchant?" card; null keeps the suggestion
+  const [lib, setLib] = useState(null); // what the person changed on a library review card (Necessary / Lifestyle, How often, Repeats every); null keeps the card's own values
+  const [mergeFiling, setMergeFiling] = useState(0); // which way of filing the names a "same merchant?" card applies to all, when they are filed differently
   const total = QUICK.length, c = QUICK[i];
   const advance = (msg, choice) => {
     if (exiting) return;
@@ -452,7 +460,7 @@ function Quick({ go, onToast, cards, onAnswer, onDone, onBack, onSeeMerchant }) 
     onToast(msg); setExiting(true);
     setTimeout(() => {
       if (i + 1 >= total) { finish(); return; }
-      setI(i + 1); setExiting(false); setChanging(false); setOwn("");
+      setI(i + 1); setExiting(false); setChanging(false); setOwn(""); setDivName(null); setMergeName(null); setMergeFiling(0); setLib(null);
     }, 300);
   };
   return (
@@ -462,10 +470,12 @@ function Quick({ go, onToast, cards, onAnswer, onDone, onBack, onSeeMerchant }) 
       <div className="stack">
         <div className={"qcard" + (exiting ? " exit" : "")} key={i}>
           <div className="mname">{c.name}</div><div className="mmeta">{c.meta}{c.remarkCard && c.payees > 1 ? " \u00B7 " + c.payees + " different payees" : ""}</div>
+          {c.refundHint && <div data-testid="refund-hint" style={{ color: "var(--teal)" }}>Money came in from <b>{c.refundHint.merchant}</b>, which is usually a spending merchant. Is this a refund? If so, it is taken off your spending.</div>}
           {c.remarks && c.remarks.length > 0 && (
             <div data-testid="card-remarks" style={{ margin: "-6px 0 14px", fontSize: 13, lineHeight: 1.5 }}>
               {c.remarks.slice(0, 3).map((r) => <div key={r.text}><span style={{ color: "var(--ink-soft)" }}>Remark:</span> <b>{r.text}</b>{r.count > 1 && <span style={{ color: "var(--ink-soft)" }}> {"\u00D7"}{r.count}</span>}</div>)}
               {c.remarks.length > 3 && <div style={{ color: "var(--ink-soft)" }}>+{c.remarks.length - 3} more remarks</div>}
+              {c.counterpartyHint && <div data-testid="counterparty-hint" style={{ color: "var(--teal)" }}>The payee looks like <b>{c.counterpartyHint.merchant}</b>{c.counterpartyHint.group ? " (" + c.counterpartyHint.group + ")" : ""}, but the remark points to <b>{c.counterpartyHint.remarkMerchant}</b>. Please confirm which it is.</div>}
               {c.remarkHint && <div data-testid="remark-hint" style={{ color: "var(--teal)" }}>The remark points to <b>{c.remarkHint.group}</b>{c.remarkHint.also && c.remarkHint.also.length > 0 ? " (also mentions " + c.remarkHint.also.join(", ") + ")" : ""}. It is offered first among the groups \u2014 tap it to confirm, or choose another.</div>}
             </div>
           )}
@@ -480,7 +490,151 @@ function Quick({ go, onToast, cards, onAnswer, onDone, onBack, onSeeMerchant }) 
               {onSeeMerchant && <button className="link" style={{ marginTop: 4 }} onClick={() => onSeeMerchant(c)}>{c.more > 0 ? "See all " + (c.samples.length + c.more) + " in Review" : "See in Review"} {"\u2192"}</button>}
             </div>
           )}
-          {c.spec ? (
+          {c.libraryReview ? (() => {
+            const v = { ...c.fields, ...(lib || {}) }, sel = { display: "block", marginTop: 4, width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid var(--line, #ddd)", font: "inherit", color: "var(--ink)" };
+            return (
+              <>
+                <div className="ask" data-testid="libreview-ask">{c.ask}</div>
+                {c.why && <div data-testid="libreview-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+                {(c.notes || []).map((x, i) => <div key={i} data-testid="libreview-note" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink)" }}>{x}</div>)}
+                <div style={{ margin: "0 0 12px", fontSize: 13, color: "var(--ink-soft)" }}>{c.meta}{c.category ? " \u00B7 " + c.category : ""}</div>
+                {c.category === "Expense" && (
+                  <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>Group
+                    <select aria-label="Group" data-testid="libreview-group" value={v.newGroup ? "__new__" : v.group} onChange={(e) => setLib({ ...(lib || {}), newGroup: e.target.value === "__new__", group: e.target.value === "__new__" ? "" : e.target.value })} style={sel}>
+                      <option value="">No group</option>
+                      {[...new Set([...(c.groupOptions || []).filter((g) => !/^others?$/i.test(g)), ...(c.fields.group && !/^others?$/i.test(c.fields.group) ? [c.fields.group] : [])])].map((g) => <option key={g} value={g}>{g}</option>)}
+                      <option value="Others">Others</option><option value="__new__">New group{"\u2026"}</option>
+                    </select>
+                    {v.newGroup && <input aria-label="New group name" data-testid="libreview-group-new" placeholder="Name the group" value={v.group} onChange={(e) => setLib({ ...(lib || {}), newGroup: true, group: e.target.value })} style={{ ...sel, marginTop: 6 }} />}
+                  </label>
+                )}
+                <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>Necessary or Lifestyle
+                  <select aria-label="Necessary or Lifestyle" data-testid="libreview-necessity" value={v.necessity} onChange={(e) => setLib({ ...(lib || {}), necessity: e.target.value })} style={sel}>
+                    <option value="Necessary">Necessary &mdash; you cannot do without it</option><option value="Lifestyle">Lifestyle &mdash; you choose it</option>
+                  </select>
+                </label>
+                <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>How often
+                  <select aria-label="How often" data-testid="libreview-how" value={v.howOften} onChange={(e) => setLib({ ...(lib || {}), howOften: e.target.value, repeats: e.target.value === "Recurring" ? v.repeats || "Monthly" : null })} style={sel}>
+                    <option value="Recurring">Repeats on a schedule</option><option value="Irregular">Irregular</option><option value="One-Time">One-time</option>
+                  </select>
+                </label>
+                {v.howOften === "Recurring" && (
+                  <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>Repeats every
+                    <select aria-label="Repeats every" data-testid="libreview-repeats" value={v.repeats || "Monthly"} onChange={(e) => setLib({ ...(lib || {}), repeats: e.target.value })} style={sel}>
+                      {(c.frequencies || []).map((f) => <option key={f} value={f}>{f}</option>)}
+                    </select>
+                  </label>
+                )}
+                <div className="chips">
+                  <button className="chip" data-testid="libreview-confirm" onClick={() => advance("Saved: " + c.name + " is " + v.necessity + ". It will follow this next time.", { choice: "Confirm", fields: v })}>Confirm</button>
+                  <button className="chip" data-testid="libreview-later" onClick={() => advance("We\u2019ll ask again later.")}>Not now</button>
+                </div>
+              </>
+            );
+          })() : c.libraryChange ? (
+            <>
+              <div className="ask" data-testid="libchange-ask">{c.ask}</div>
+              {c.why && <div data-testid="libchange-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div style={{ margin: "0 0 12px", fontSize: 13, color: "var(--ink-soft)" }}>{c.meta}</div>
+              <div className="chips">{c.choices.map((x) => <button key={x} className="chip" data-testid={x.startsWith("Yes") ? "libchange-yes" : "libchange-no"} onClick={() => advance(x.startsWith("Yes") ? "Done: " + c.name + " now follows the library\u2019s new filing." : "Kept: " + c.name + " stays as you have it.", { choice: x })}>{x}</button>)}</div>
+            </>
+          ) : c.printedName ? (
+            <>
+              <div className="ask" data-testid="printedname-ask">{c.ask}</div>
+              {c.why && <div data-testid="printedname-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div style={{ margin: "0 0 12px", fontSize: 13, color: "var(--ink-soft)" }}>{c.meta}</div>
+              <div className="chips">{c.choices.map((x) => <button key={x} className="chip" data-testid={x.startsWith("Yes") ? "printedname-yes" : "printedname-no"} onClick={() => advance(x.startsWith("Yes") ? "Done: named as the bank printed it." : "Kept: the name stays as it is. We won\u2019t ask again.", { choice: x })}>{x}</button>)}</div>
+            </>
+          ) : c.fundName ? (
+            <>
+              <div className="ask" data-testid="fundname-ask">{c.ask}</div>
+              {c.why && <div data-testid="fundname-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div data-testid="fundname-rows" style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.5 }}>
+                {c.fundRows.map((x, i) => <div key={i} style={{ margin: "0 0 6px" }}><b>{x.label}</b><br />{x.text}</div>)}
+              </div>
+              <div className="chips">
+                {c.choices.map((x) => <button key={x} className="chip" data-testid={x.startsWith("Yes") ? "fundname-yes" : "fundname-no"} onClick={() => advance(x.startsWith("Yes") ? "Done: joined as one fund." : "Kept: different funds. We won\u2019t ask again.", { choice: x })}>{x}</button>)}
+                <button className="chip" data-testid="fundname-later" onClick={() => advance("We\u2019ll ask again later.")}>Not now</button>
+              </div>
+            </>
+          ) : c.charge ? (
+            <>
+              <div className="ask" data-testid="charge-ask">{c.ask}</div>
+              {c.why && <div data-testid="charge-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div data-testid="charge-rows" style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.5 }}>
+                {c.chargeRows.map((x, i) => <div key={i} style={{ margin: "0 0 6px" }}><b>{x.label}</b><br />{x.text}</div>)}
+              </div>
+              <div className="chips">
+                {c.choices.map((x, i) => <button key={x} className="chip" data-testid={i === 0 ? "charge-yes" : i === 1 ? "charge-own" : "charge-no"} onClick={() => advance(i === 2 ? "Kept: not charges. We won\u2019t ask again." : "Done: recorded as an expense.", { choice: x })}>{x}</button>)}
+                <button className="chip" data-testid="charge-later" onClick={() => advance("We\u2019ll ask again later.")}>Not now</button>
+              </div>
+            </>
+          ) : c.loanEmi ? (
+            <>
+              <div className="ask" data-testid="loanemi-ask">{c.ask}</div>
+              {c.why && <div data-testid="loanemi-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div data-testid="loanemi-rows" style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.5 }}>
+                {c.emiRows.map((x, i) => <div key={i} style={{ margin: "0 0 6px" }}><b>{x.label}</b><br />{x.text}</div>)}
+              </div>
+              <div className="chips">
+                {c.choices.map((x, i) => <button key={x} className="chip" data-testid={i === 0 ? "loanemi-yes" : "loanemi-no"} onClick={() => advance(i === 0 ? "Done: tied to the schedule." : "Kept: not EMIs. We won\u2019t ask again.", { choice: x })}>{x}</button>)}
+                <button className="chip" data-testid="loanemi-later" onClick={() => advance("We\u2019ll ask again later.")}>Not now</button>
+              </div>
+            </>
+          ) : c.loanLump ? (
+            <>
+              <div className="ask" data-testid="loanlump-ask">{c.ask}</div>
+              {c.why && <div data-testid="loanlump-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div data-testid="loanlump-rows" style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.5 }}>
+                {c.emiRows.map((x, i) => <div key={i} style={{ margin: "0 0 6px" }}><b>{x.label}</b><br />{x.text}</div>)}
+              </div>
+              <div className="chips">
+                {c.choices.map((x, i) => { const mid = c.choices.length === 3 && i === 1; return <button key={x} className="chip" data-testid={i === 0 ? "loanlump-yes" : mid ? "loanlump-changed" : "loanlump-no"} onClick={() => advance(i === 0 ? (c.kind === "disbursement" ? "Noted. It stays a note until you share a newer loan summary." : "Noted, provisionally: the outstanding, the interest after it and your net worth include it until you share a newer loan summary.") : mid ? "Noted as a changed EMI. The plan keeps the EMI your last loan summary shows; share a newer loan summary to settle it." : "Kept: not a lump sum on the loan. We won\u2019t ask again.", { choice: x })}>{x}</button>; })}
+                <button className="chip" data-testid="loanlump-later" onClick={() => advance("We\u2019ll ask again later.")}>Not now</button>
+              </div>
+            </>
+          ) : c.short ? (
+            <>
+              <div className="ask" data-testid="short-ask">{c.ask}</div>
+              {c.why && <div style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div style={{ margin: "0 0 12px", fontSize: 13, color: "var(--ink-soft)" }}>{c.meta}</div>
+              <div className="chips">{c.choices.map((x) => <button key={x} className="chip" data-testid={x.startsWith("Yes") ? "short-yes" : "short-no"} onClick={() => advance(x.startsWith("Yes") ? "Noted: " + c.name + " is " + c.ask.replace(/^Is .*? /, "").replace(/\?$/, "") + ". A rule is made." : "Noted: not this. We won\u2019t ask again about \u201C" + c.name + "\u201D.", { choice: x })}>{x}</button>)}</div>
+            </>
+          ) : c.merge ? (
+            <>
+              <div className="ask">{c.ask}</div>
+              {c.why && <div data-testid="merge-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              <div data-testid="merge-names" style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.5 }}>
+                {c.names.map((x) => <div key={x.name} style={{ display: "flex", gap: 10, justifyContent: "space-between" }}><b>{x.name}</b><span style={{ color: "var(--ink-soft)" }}>{x.rows} payment{x.rows === 1 ? "" : "s"} {"\u00B7"} {x.totalText} {"\u00B7"} last {x.lastText}</span></div>)}
+              </div>
+              <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>If they are the same, call it
+                <input type="text" aria-label="Merchant name" data-testid="merge-name" maxLength={80} value={mergeName === null ? c.suggestName || "" : mergeName} onChange={(e) => setMergeName(e.target.value)}
+                  style={{ display: "block", marginTop: 4, width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid var(--line, #ddd)", font: "inherit", color: "var(--ink)" }} />
+              </label>
+              {c.filingChoices && c.filingChoices.length > 1 && (
+                <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>They are filed differently. If they are the same, file all of them as
+                  <select aria-label="File all as" data-testid="merge-filing" value={mergeFiling} onChange={(e) => setMergeFiling(Number(e.target.value))}
+                    style={{ display: "block", marginTop: 4, width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid var(--line, #ddd)", font: "inherit", color: "var(--ink)" }}>
+                    {c.filingChoices.map((f, k) => <option key={f.key} value={k}>{f.label} ({f.rows} payment{f.rows === 1 ? "" : "s"})</option>)}
+                  </select>
+                </label>
+              )}
+              <div className="chips">{c.choices.map((x) => <button key={x} className="chip" data-testid={"merge-" + x.split(",")[0].toLowerCase().replace(/\s+/g, "-")} onClick={() => advance(x === "Yes, same" ? "Combined: " + c.memberNames.join(", ") + "." : x === "Later" ? "We\u2019ll ask again when there are new payments." : "Noted: these are different. We won\u2019t ask again.",
+                { choice: x, name: mergeName === null ? c.suggestName || "" : mergeName, ...(x === "Yes, same" && c.filingChoices && c.filingChoices.length > 1 ? { fields: c.filingChoices[mergeFiling].fields } : {}) })}>{x}</button>)}</div>
+            </>
+          ) : c.dividend ? (
+            <>
+              <div className="ask">{c.ask}</div>
+              {c.why && <div data-testid="dividend-why" style={{ margin: "-4px 0 12px", fontSize: 13, lineHeight: 1.45, color: "var(--ink-soft)" }}>{c.why}</div>}
+              {c.remark && <div data-testid="dividend-remark" style={{ margin: "0 0 10px", fontSize: 13 }}><span style={{ color: "var(--ink-soft)" }}>Printed tag:</span> <b>{c.remark}</b></div>}
+              <label style={{ display: "block", margin: "0 0 12px", fontSize: 12, color: "var(--ink-soft)" }}>Company name (optional){c.nameSuggest ? " · suggested by the statement reader, check it" : ""}
+                <input type="text" aria-label="Company name" data-testid="dividend-name" maxLength={80} value={divName === null ? c.nameSuggest || "" : divName} onChange={(e) => setDivName(e.target.value)}
+                  style={{ display: "block", marginTop: 4, width: "100%", padding: "9px 12px", borderRadius: 10, border: "1px solid var(--line, #ddd)", font: "inherit", color: "var(--ink)" }} />
+              </label>
+              <div className="chips">{c.choices.map((x) => <button key={x} className="chip" onClick={() => advance("Got it: " + c.name + " \u2192 " + x + ".", { choice: x, name: divName === null ? c.nameSuggest || "" : divName })}>{x}</button>)}</div>
+              <div className="row" style={{ marginTop: 14 }}><button className="link" onClick={() => advance("Skipped \u2014 we\u2019ll ask again later.")}>Not sure</button></div>
+            </>
+          ) : c.spec ? (
             <FieldsCard c={c} onSave={(sim) => advance("Saved: " + c.name + ". It will follow the same rule next time.", sim)} onSkip={() => advance("Skipped \u2014 we\u2019ll ask again later.")} />
           ) : c.guess ? (
             <>
@@ -628,7 +782,12 @@ export default function OnboardingFlow({
   // Engine-driven journey (backlog #79): when a statement source is given, every figure and review card below is
   // computed from it by the engine; card answers are kept and fed back so a sorted merchant stays sorted.
   const [answers, setAnswers] = useState([]);
-  const jr = useMemo(() => (journeySource ? buildJourney(journeySource.rows(), journeySource.engine, journeySource.historyEnd, answers, journeySource.live ? { h: journeySource.h, today: journeySource.today, accountName: journeySource.accountName } : null) : null), [journeySource, answers]);
+  const jr = useMemo(() => {
+    if (!journeySource) return null;
+    const rows = journeySource.rows();
+    const used = journeySource.live ? answers : withPresetAnswers(rows, journeySource.engine, answers); // Asha has already told the app about three payments (src/demo/presetAnswers.js)
+    return buildJourney(rows, journeySource.engine, journeySource.historyEnd, used, journeySource.live ? { h: journeySource.h, today: journeySource.today, accountName: journeySource.accountName } : null);
+  }, [journeySource, answers]);
   const hooks = useMemo(() => (jr ? jr.engineHooks(journeySource.forecast) : null), [jr, journeySource]); // Payoff / stepper figures from the engine
   T.setEngine(hooks);
   if (jr) JOURNEY_STEPS.forEach((h) => { if (T.DATA[h]) { T.DATA[h].quick = jr.data(h).toReview; T.DATA[h].need = 0; } }); // the template only sums quick+need (toReview)
