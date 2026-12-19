@@ -3,7 +3,7 @@
 // and once an entire useEffect being silently dropped). Every edit to this file is
 // now verified with `git diff` before being considered complete — see the bottom of
 // this file's project history for the verification process itself.
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import JSZip from "jszip";
@@ -17,42 +17,178 @@ import {
   Check, ChevronDown, Wallet, AlertCircle, RefreshCw, X, Sparkles, ClipboardPaste,
   TrendingUp, TrendingDown, Minus, Target, Merge, Sun, Moon, ArrowRight, ArrowDown,
   Repeat, Lightbulb, Landmark, LineChart as LineChartIcon, Flag, ChevronRight, ChevronUp,
-  Download, LayoutDashboard, Bell, Circle, Home,
+  Download, LayoutDashboard, Bell, Circle, Home, Settings, Pencil, Shield, Eye, EyeOff,
 } from "lucide-react";
 import { storage } from "./storage.js";
 import { renderPdfPagesAsImages, PAGE_BREAK_MARKER } from "./pdfExtract.js";
+import { buildLoanRows, checkLoanContinuity, cleanLoanTerms, placeLoanRows } from "./intake/loanSchedule.js";
 // Merchant Library v2 (backlog #47): the 171 entries reviewed and staged from the
 // expanded workbook (v2 of the source spreadsheet - superseded v1's 160 after review;
 // see merchantLibrary.v2.js for what changed between them). Imported rather than
 // retyped into this file, so there is exactly one place those entries are transcribed
 // from source data - copying them a second time here would risk a silent
 // transcription mismatch between the two copies.
-import { MERCHANT_LIBRARY_V2 } from "./inference/merchantLibrary.v2.js";
+import { MERCHANT_LIBRARY_V4 } from "./inference/merchantLibrary.v4.js";
 import { MERCHANT_LIBRARY_ADDITIONS } from "./inference/merchantLibrary.additions.js";
 import { rawBankRows, ASHA_HISTORY_END } from "./demo/ashaStatement.js";
 import { labelStatementFull } from "./demo/labelStatement.js";
 import { balancesFromList, looksLikeCard } from "./intake/csvGuess.js";
-import { generateDemoData } from "./demo/generateDemoData.js";
+import { decideRoute, routeForAnswer, readerFor, SECOND_LOOK_CATEGORIES, familyOf } from "./intake/documentRoute.js";
+import { FD_RECEIPT_SCHEMA, FD_RECEIPT_PROMPT, fdReceiptFields } from "./intake/fdReceipt.js";
+import { SGB_CERTIFICATE_SCHEMA, SGB_CERTIFICATE_PROMPT, sgbCertificateFields } from "./intake/sgbCertificate.js";
+import { askEpfPassbook } from "./pf/epfAsk.js";
+import { askPpfStatement } from "./pf/ppfAsk.js";
+import { epfFields, ppfFields, epsNote } from "./pf/pfFields.js";
+import PfCard from "./pf/PfCard.jsx";
+import FxCard from "./fx/FxCard.jsx";
+import { readCurrency } from "./fx/fxCurrency.js";
+import { askRate } from "./fx/fxAsk.js";
+import { convertHoldings, convertTotal } from "./fx/fxConvert.js";
+import { accrue as fdAccrue, rollFdEntries, fdValueOf, COMPOUNDING_CHOICES, DEFAULT_COMPOUNDING } from "./model/fdTerms.js";
+import { holdsTags, sharePct, takenElsewhere, tagPatch } from "./goals/tagTracking.js";
+import { WizardResult, WizardNumbers, WizardMoney, wizardPlan } from "./goals/WizardPlan.jsx";
+import { importStatement, findDuplicateStatement } from "./model/importStatement.js";
+import { importHoldings } from "./model/importHoldings.js";
+import { INVESTMENT_KINDS, kindOf as investmentKindOf } from "./model/investmentKinds.js";
+import { readSheetHeader, cleanIdentifier, identifierKeyFor, identifierKindsFor, cleanIdentifierFor, checkStatementAccount, accountCheckQuestion, maskForDisplay, IDENTIFIER_LABELS, cleanFound, withIdentifiers } from "./intake/accountIdentity.js";
+import { generateDemoData, DEMO_CASH } from "./demo/generateDemoData.js";
 import { sliceDemoJourney } from "./demo/sliceDemo.js";
-import { computeOnboardingResult, patchForAnswer, stripHandle, REPEAT_CADENCE, displayName, fmtDate as fmtDay, fmtMoney as fmtRupees, COMMITTED_GROUPS } from "./inference/onboardingResult.js";
+import { withPresetAnswers } from "./demo/presetAnswers.js";
+import { computeOnboardingResult, patchForAnswer, stripHandle, REPEAT_CADENCE, displayName, fmtDate as fmtDay, fmtMoney as fmtRupees } from "./inference/onboardingResult.js";
 import { suggestGroup } from "./inference/groupSuggest.js";
+import { lookupWithRemark, hintsFromOpinion, hintsFromRefund } from "./inference/remarkOpinion.js";
 import { healGroups } from "./inference/groupRules.js";
+import { bookUsesMatchModel, usesMatchModel, ruleAsMatch, pickMatchRule, matchFieldsFor, remarkFieldsFor } from "./inference/liveMatch.js";
+import { matchHits, lineOf, keyOfRow, setMatchKeyBook } from "./model/matchOf.js";
 import { findConflicts } from "./inference/conflicts.js";
 import { buildNeedsYouCards } from "./inference/needsYou.js";
 import { payeeKey, migrateMerchantIdentity } from "./inference/merchantIdentity.js";
-import { aiKeyFor, counterpartyOf, AI_MERCHANT_PROMPT } from "./inference/aiMerchant.js";
+import { withMatchKeys, normalizeMatchKeys } from "./inference/matchKeys.js";
+import { KEY_REASONS } from "./inference/keyReason.js";
+import { aiKeyFor, counterpartyOf, incomeKindOf, displayNameOf, AI_MERCHANT_PROMPT } from "./inference/aiMerchant.js";
 import { remarkOf, remarkTheme, remarkKeyOf, remarkRuleHits } from "./inference/remark.js";
 import { healTransactions } from "./inference/healRows.js";
+import { editorMatchOf, matchChanged, matchIsValid, withMatchFields, ruleEditImpact } from "./inference/ruleEdit.js";
+import { withDividendRemarks, buildDividendCards, dividendFiling, applyDividendAnswer } from "./inference/dividendCheck.js";
+import { stampRules } from "./inference/stampRules.js";
+import { groupRuleCheck, resolveGroupRules, groupRuleSignature } from "./inference/groupRuleCheck.js";
+import { emptyLinks, normalizeLinks, buildCombineCards, newCombineSets, combineNames, keepApart, askLater, healMerchantGroupLinks, fileTogether, ruleFilingFields, groupOfName } from "./inference/merchantGroups.js";
+import { buildShortNameCards, rememberShortName } from "./inference/shortNames.js";
+import SameMerchantPanel from "./merchants/SameMerchantPanel.jsx";
+import { libraryRuleFor, isLibraryRule, directionOk, flagEditedLibraryRules, LIBRARY_VERSION } from "./inference/libraryRules.js";
+import { quietBump, libraryChangeCards, answerLibraryChange } from "./inference/libraryChanges.js";
+import { buildPrintedNameCards, answerPrintedName } from "./inference/printedNames.js";
+import { buildFundCards, answerFundCard, applyFundLinks } from "./inference/fundNames.js";
+import { buildChargeCards, answerChargeCard } from "./inference/unitCharges.js";
+import { answerLoanEmiCard, monthName, EMI_YES, EMI_NO } from "./inference/loanEmiMatch.js";
+import { planSchedulesOf } from "./inference/loanPlanSchedule.js"; // backlog 698: the generated plan as a schedule the EMI ties can read
+import { buildLumpSumCards, answerLumpSumCard } from "./inference/loanLumpSum.js"; // backlog 704: "Is this a part-payment of this loan?"
+import { buildTxnAudit, buildLoanScheduleList } from "./inference/txnAudit.js";
+import { tieChoices, retieDebit } from "./inference/loanTiming.js";
+import { undoLumpAdjustment } from "./inference/loanLumpSum.js"; // 738/740: take back a part-payment or disbursement the person confirmed
+import { autoTieEmis, autoTieWords, autoTiedOf, undoAutoTies } from "./inference/loanAutoTie.js"; // 749: every debit that fits a schedule month is tied at once, with an Undo in Debt Control
+import { reconcileLoan, unlinkedLoanDebits, matchingUnlinkedDebits } from "./inference/loanRecon.js"; // 682: Debt Control's month-by-month check of a loan against the bank
+import { newerSummaryAsks, laterDocDisagrees, laterDocWords } from "./inference/loanNewerSummary.js"; // 731 step 6: when a newer loan summary is asked for
+import { dueInfo, dueReading } from "./inference/loanDue.js"; // 731: one due-date rule, and what the app decided about a loan's dates, said on the Debt screen
+import { flagEditedRules } from "./inference/answeredRules.js";
+import { buildNecessityIndex, deriveNecessity } from "./inference/necessityDerive.js";
+import { controlFor } from "./inference/libraryNecessity.js";
+import { buildLibraryReviewCards, libraryReviewDeckCards, answerLibraryReview, fileMerchantGroup } from "./inference/libraryReviewCards.js";
+import { PART_FIELDS, applyParts, matchText, cleanParts, PARTS_RULES } from "./inference/parts.js";
+import PartsReader from "./onboarding/PartsReader.jsx";
+import PolicyReader from "./insurance/PolicyReader.jsx";
+import ProtectionScreen from "./insurance/ProtectionScreen.jsx";
+import { accountFromPolicy, last4Of, hiddenNumber } from "./insurance/policy.js";
+import { confirmLink as confirmFundLink, refuseLink as refuseFundLink, unlink as unlinkFund } from "./insurance/fundLink.js";
+import { compareRules } from "./inference/ruleOrder.js";
+import { deleteAccountLists, forgetRuleLinks, healDanglingRuleIds, mergeRepairedRules, deleteBatchLists, renameGroupLists, removeVariantLists, deleteGroupLists } from "./review/reviewOps.js";
+import PolicyNumber from "./insurance/PolicyNumber.jsx";
+import { movePeopleToProfile } from "./insurance/toProfile.js";
+import { addNameCandidate, confirmName, rejectName, acceptName, pendingName, namesOf } from "./profile/names.js";
+import { holderGate, attachCoHolders } from "./profile/holderGate.js";
 import { ruleMatchCounts, repairDeadRule, overlappingRules } from "./inference/ruleStats.js";
 import { isDemoActive, enterDemoMode, exitDemoMode } from "./demo/demoStorage.js";
 import { detectMissingObjects } from "./inference/missingObjects.js";
+import { seenFacts } from "./loans/debtSeen.js"; // 757: a debt payment seen in the bank with no account behind it, in words
 import { fromKnowledgeItem, cashDipCandidate, cardBillDueCandidate, goalShortfallCandidate, selectHomeFeed } from "./inference/homeTrafficControl.js";
 import {
   emptyStore as emptyKnowledgeStore, reconcileMissingObjects, dismissKnowledgeItem, snoozeKnowledgeItem, addPendingAccount, baselinePending, pendingOffers, confirmPendingAccount, declinePendingAccount, acceptConflict, isConflictAccepted,
-  pruneKnowledgeStore, activeKnowledgeItems,
+  pruneKnowledgeStore, activeKnowledgeItems, missingObjectToKnowledgeItem, reopenKnowledgeItem,
 } from "./inference/knowledgeStore.js";
+import { addHistory as addActHistory } from "./home/actModel.js";
 import HomeScreen from "./home/HomeScreen.jsx";
+import { syncHousehold, confirmPerson, setRelation as setFamilyRelation, pendingPeople, confirmedGroups } from "./profile/family.js";
+import { emptyProfileStore, pickQuestions, recordAnswer as recordProfileAnswer, skip as skipProfileQuestion, snooze as snoozeProfileQuestion, never as neverProfileQuestion, removeAnswer as removeProfileAnswer } from "./profile/pacing.js";
+import ProfileScreen from "./profile/ProfileScreen.jsx";
+import { profileView } from "./profile/view.js";
+import { essentialMonthly, monthsOfCover, cushionChoices, emergencyFromGoals } from "./projection/cover.js";
+import { effectiveLabels } from "./inference/effectiveLabels.js";
+import { findNoEmergencyGoal } from "./learners/emergencyGoal.js";
+import { findIdleMoney, findEmergencyCash } from "./learners/idleMoney.js";
+import { findSpendingAboveBaseline, findCoverFalling, findConcentrationRising, findCommitmentChanges, findStepUps, topShareSeries } from "./learners/threats.js";
+import { LANES, laneOf, stanceOf } from "./learners/lanes.js";
+import { monthlyFigures as seeMonthlyFigures } from "./home/seeTiles.js";
+import { spendParts as seeSpendParts } from "./home/understandModel.js"; // backlog 799: Understand splits spending by Necessary / Lifestyle and by how often
+import { loanInterestByMonth, loansWithoutSchedule, LOAN_CAVEAT } from "./projection/loanInterest.js";
+import { ageOf as profileAgeOf, retirementAgeOf as profileRetirementAgeOf } from "./profile/questions.js";
+import { buildCorePack } from "./ask/corePack.js";
+import { finalizeStructured } from "./ask/numberCheck.js";
+import { buildPersonaPrompt, bundleNumbers, corePackFor } from "./ask/askPrompts.js";
+import { resolveRoute, INTENTS, OUT_OF_SCOPE } from "./ask/router.js";
+import { buildCatalogue, buildPackFor } from "./ask/packs/index.js";
+import { QUESTIONS, questionsFor, questionStatus, fillQuestion, cellOf, periodPhrase, signalsOf, rankQuestions } from "./ask/library.js";
+import { PLAN_SCHEMA, withNeedMore, catalogueForPrompt, planPrompt, validatePlan, validateNeedMore, kindOf, cellLabel } from "./ask/plan.js";
+import { instantAnswer } from "./ask/instant.js";
 import OnboardingFlow, { HOUSE, PRIO, ReviewDeck } from "./onboarding/OnboardingFlow.jsx";
+import AiNamesMigration from "./onboarding/AiNamesMigration.jsx";
+import { yearlyQuestions, buildYearlyAnswer } from "./projection/yearlyCheck.js";
+import { freeCashNext30, snoozedUntil, isSnoozed } from "./projection/freeCash.js";
+import { eventNaming, clubDayEvents, sumEvents, trailingMonthKeys, buildCompare } from "./events/eventsLogic.js";
+import { freeCashWorking } from "./projection/freeCashWorking.js";
+import { plannedOffset, plannedDeltaOn, monthsToFarthest, reservedSoFar, reservedTotalOn, reserveSqueeze, plannedShortfalls, FUNDING_METHODS } from "./projection/plannedSpends.js";
+import { modelFromAppState, carryLoanAnchors, asOfSummary, netWorthByType, netWorthByTypePrevious, cashOn, investmentsOn } from "./model/fromAppState.js";
+import * as modelSelectors from "./model/selectors.js";
+import { emptyStore as emptyModelStore, RECORD_COLLECTIONS } from "./model/store.js";
+import { openBrowserStorage } from "./model/browserStorage.js";
+import { projectTransactions, projectRules, projectGroups, projectGoals, projectAccounts, projectSnapshots, stabilizeList } from "./model/project.js";
+import { linkRulesToGroups } from "./model/ruleGroups.js";
+import { removeImpossibleLinks } from "./model/linkRule.js";
+import { storeFromLists, flattenBackupData, makeSetters, stampOfBlob, hasSavedStore, readSavedStore, writeSavedStore } from "./model/appStore.js";
+import { isStandard as isStandardHomeLayout, normaliseLayout as normaliseHomeLayout } from "./home/homeLayout.js"; // backlog 795: how the person laid out Home
+import { SELF_ID, OWNER_KEYS, ownerValue } from "./model/owners.js"; // data format 2: the settings held per owner (backlog 763, 766)
+import { normalizeBook, profileAnswersOf } from "./model/people.js";
+import { newGoalFields, returnChoiceFor, goalTargetDate } from "./model/goalDefaults.js"; // A4: what a new goal stores about itself
+import { goalVerdict, targetSplit, goalChecks, monthlyUnder } from "./goals/goalPlan.js"; // C8: the plain-words reading of a goal
+import { RetirementStep, RetirementSummary, inputFromForm as retirementInputFromForm } from "./goals/RetirementPanels.jsx";
+import { retirementBlock, retirementPatch, planRetirement as planRetirementInput, inputFromGoal as retirementInputOf } from "./goals/retirement.js";
+import RetirementPage from "./goals/RetirementPage.jsx";
+import GoalsHome, { AffordBar } from "./goals/GoalHome.jsx"; // the Goals look from the v2 mockup (GOALS_UI_SPEC.md)
+import GoalDetail, { pathSeries, goalMonthYear } from "./goals/GoalDetail.jsx";
+import { GoalsStyle, MoneyField } from "./goals/ui.jsx";
+import { money as moneyWords } from "./goals/GoalPanels.jsx";
+import { ReturnChoices, GoalsAffordability, GoalAssumptions, GoalVerdict, TargetSplit, YearlyIncrease, AmountBasis, GoalStateControls, WhatIf, PathChart } from "./goals/GoalPanels.jsx"; // data format 2: "me", a holder on every account, an owner on every goal and policy
+import { readBackup, buildBackupV2 } from "./model/backupV2.js";
+import { openSavedStore } from "./model/migrate.js"; // backlog 759: a saved book is checked for its data format on opening
+import { keepSafetyCopy, readSafetyInfo, readSafetyCopy, withCardAnswers, bookHasContent, WHY_WORDS } from "./model/safetyCopy.js"; // backlog 759: the one copy kept before a book is replaced
+import LoanSummaryAsk, { dayWords as loanDayWords } from "./loans/LoanSummaryAsk.jsx"; // backlog 701: the ask for a loan account summary and its review step
+import { commitLoanSummary } from "./model/loanCommit.js";
+import LoanStatementAsk from "./loans/LoanStatementAsk.jsx"; // backlog 697: the optional loan account statement and its review step
+import { commitLoanStatement, loanStatementsOf, printedTotalsOf, printedTotalsWords } from "./model/loanStatementCommit.js";
+import { debtHomeOf } from "./loans/debtHome.js"; // backlog 750 step 4: what Home reads from the Debt screen
+import { keyTermsOf, scheduleWindow, debtTopOf, extendMonths, monthYear } from "./loans/debtCard.js"; // backlog 750: the Debt screen's loan card (key terms, schedule on the card, top tiles)
+import { statementEvidence } from "./loans/statementWords.js";
+import { matchStatementLines, statementTies, applyStatementTies } from "./inference/loanStatementTie.js";
+import { driftReport, loanBridges } from "./model/loanDrift.js";
+import { driftWords, recordedWords } from "./loans/driftWords.js"; // backlog 696: a revised summary against the plan from the last one
+import { fullScheduleOf } from "./loans/fullSchedule.js"; // backlog 718: the schedule to the end, on the Debt screen
+import { pastFiguresOf, pastFiguresNote } from "./loans/pastFigures.js"; // backlog 720: principal and interest repaid before the summary, derived when confident
+import { anchorInputFromSummary } from "./intake/loanSummaryReview.js";
+import { writeAccountSide } from "./model/writeThrough.js";
+import AsOfPanel from "./coverage/AsOfPanel.jsx";
+import CoverageScreen from "./coverage/CoverageScreen.jsx";
+import { coverageView } from "./model/coverageView.js";
+import { coverageLines } from "./model/coverageLines.js";
+import { isOpen, isOpenOn, closeAccount, reopenAccount, snoozeAccount, confirmUnchanged, suggestedClosedOn } from "./accounts/status.js";
 
 /* ---------------------------------------------------------------------- */
 /* Licensing — signed license keys, verified entirely client-side via the  */
@@ -137,6 +273,7 @@ const FREE_TIER_LIMITS = {
   creditCardAccounts: 1,
   debtAccounts: 1,
   investmentAccounts: 1, // demat + mutualFund + otherInvestment combined
+  insuranceAccounts: 1, // #248: insurance policies have their own limit, not shared with investments
   goals: 3,
 };
 
@@ -148,6 +285,7 @@ function accountBucket(type) {
   if (type === "creditCard") return "creditCard";
   if (type === "debt") return "debt";
   if (type === "demat" || type === "mutualFund" || type === "otherInvestment") return "investment";
+  if (type === "insurance") return "insurance";
   return null;
 }
 
@@ -161,10 +299,11 @@ function bucketLimit(bucket) {
   if (bucket === "creditCard") return FREE_TIER_LIMITS.creditCardAccounts;
   if (bucket === "debt") return FREE_TIER_LIMITS.debtAccounts;
   if (bucket === "investment") return FREE_TIER_LIMITS.investmentAccounts;
+  if (bucket === "insurance") return FREE_TIER_LIMITS.insuranceAccounts;
   return Infinity;
 }
 
-const BUCKET_LABELS = { bank: "Bank", creditCard: "Credit Card", debt: "Debt", investment: "Investment" };
+const BUCKET_LABELS = { bank: "Bank", creditCard: "Credit Card", debt: "Debt", investment: "Investment", insurance: "Insurance" };
 
 /** Display label for an account's raw type field — shown directly in the Accounts
  *  table so a mis-typed or unexpectedly-classified account is visible at a glance,
@@ -172,7 +311,7 @@ const BUCKET_LABELS = { bank: "Bank", creditCard: "Credit Card", debt: "Debt", i
  *  show up in. */
 const ACCOUNT_TYPE_LABELS = {
   bank: "Bank", creditCard: "Credit Card", debt: "Debt",
-  demat: "Demat", mutualFund: "Mutual Fund", otherInvestment: "Other Investment",
+  demat: "Demat", mutualFund: "Mutual Fund", otherInvestment: "Other Investment", insurance: "Insurance",
 };
 
 /** The single, canonical answer to "does this account belong in Cash Flow" — built
@@ -195,7 +334,8 @@ function isCashFlowAccountType(type) {
  *  anyway, every account in it is active — this function only ever narrows the set when
  *  there's an actual, real choice to make. */
 function getActiveAccountIds(accounts, effectiveTier, bucket) {
-  const bucketAccounts = accounts.filter((a) => accountBucket(a.type) === bucket);
+  // a closed account takes no slot (backlog #195)
+  const bucketAccounts = accounts.filter((a) => accountBucket(a.type) === bucket && isOpen(a));
   const limit = bucketLimit(bucket);
   if (effectiveTier === "licensed" || bucketAccounts.length <= limit) {
     return new Set(bucketAccounts.map((a) => a.id));
@@ -212,8 +352,19 @@ function canCreateAccount(accounts, effectiveTier, type) {
   if (effectiveTier === "licensed") return true;
   const bucket = accountBucket(type);
   if (!bucket) return true;
-  const count = accounts.filter((a) => accountBucket(a.type) === bucket).length;
+  const count = accounts.filter((a) => accountBucket(a.type) === bucket && isOpen(a)).length;
   return count < bucketLimit(bucket);
+}
+
+/** Can a closed account be reopened right now? Needs a free slot in its group on the Free plan - otherwise closing one account and
+ *  opening another would let the limit be got round (backlog #195). */
+function canReopenAccount(accounts, effectiveTier, accountId) {
+  const account = accounts.find((a) => a.id === accountId);
+  if (!account) return false;
+  if (effectiveTier === "licensed") return true;
+  const bucket = accountBucket(account.type);
+  if (!bucket) return true;
+  return accounts.filter((a) => accountBucket(a.type) === bucket && isOpen(a)).length < bucketLimit(bucket);
 }
 
 /** Can a new statement be imported into this specific EXISTING account right now?
@@ -221,9 +372,11 @@ function canCreateAccount(accounts, effectiveTier, type) {
  *  from a prior Licensed period) but are over today's Free-tier limit, which should be
  *  read-only rather than blocking the whole account from existing or being viewed. */
 function canImportIntoAccount(accounts, effectiveTier, accountId) {
+  { const closed = accounts.find((a) => a.id === accountId); if (closed && !isOpen(closed)) return false; }
   if (effectiveTier === "licensed") return true;
   const account = accounts.find((a) => a.id === accountId);
   if (!account) return true;
+  if (!isOpen(account)) return false; // a closed account takes no new statement until it is reopened
   const bucket = accountBucket(account.type);
   if (!bucket) return true;
   return getActiveAccountIds(accounts, effectiveTier, bucket).has(accountId);
@@ -243,7 +396,6 @@ const CATEGORIES = ["Income", "Expense", "Investment", "Transfer"];
 // specificity - Investment's Add/Redemption, Transfer's Self/Debt Payment) is
 // Household/Personal - a real subCategory now, not a separate `tag` field. `tag`
 // is fully retired everywhere in this app.
-const TAGS = ["Household", "Personal"];
 const TRANSFER_SUB_CATEGORIES = ["Self", "External", "Debt Payment", "Debt Add"];
 const INCOME_SUB_CATEGORIES = ["Salary", "Dividend", "Rent", "Interest", "Others"];
 const INVESTMENT_SUB_CATEGORIES = ["Add", "Redemption"];
@@ -272,6 +424,33 @@ const CONTROL_PLAIN = {
   Committed: "A commitment you're keeping",
   Flexible: "Something you could cut back",
 };
+// V5.3e step 5d (backlog 584): "Can you cut it?" is no longer asked. The person says Necessary or Lifestyle; control (Committed / Flexible) follows from that and How often,
+// and is not assigned until the necessity is known (a row that already has a control keeps it).
+const NECESSITIES = ["Necessary", "Lifestyle"];
+const NECESSITY_PLAIN = { Necessary: "Necessary: you can't reasonably skip it", Lifestyle: "Lifestyle: you could cut it" };
+function controlOf(category, frequencyClass, necessity, current) {
+  if (category !== "Expense" || frequencyClass === "One-Time") return null;
+  return necessity ? controlFor(necessity, frequencyClass) : current || null;
+}
+/** V5.3e step 5d (backlog 593, decided 23 Nov): the older budgets (Fixed, Variable Necessary / Lifestyle, Household / Personal) are retired and budgets start fresh at Necessary and Lifestyle. Only an amount saved under one of the old keys is dropped; "Necessary" and "Lifestyle" are kept. A backup taken earlier still holds the old amounts. */
+const RETIRED_BUDGET_KEYS = ["Expense-Fixed", "Expense-Variable-Necessary", "Expense-Variable-Lifestyle", "Expense-Variable-Household", "Expense-Variable-Personal"];
+function retireOldBudgetKeys(b) {
+  const out = { ...(b || {}) };
+  RETIRED_BUDGET_KEYS.forEach((k) => { delete out[k]; });
+  return out;
+}
+let _necessityIndex = null;
+const _necessityCache = new Map();
+/** The necessity a stored Expense row has or would get from the library (its entry, else its group): stored, else derived, else null. */
+function effectiveNecessityOf(t) {
+  if (t.necessity === "Necessary" || t.necessity === "Lifestyle") return t.necessity;
+  if (!_necessityIndex) _necessityIndex = buildNecessityIndex(MERCHANT_LIBRARY);
+  const name = keyOfRow(t) || t.merchant || t.description, ck = name + "|" + (t.direction || "") + "|" + (t.group || "");
+  if (_necessityCache.has(ck)) return _necessityCache.get(ck);
+  const n = deriveNecessity({ name, direction: t.direction, group: t.group, necessity: null, frequencyClass: t.frequencyClass }, _necessityIndex).necessity;
+  _necessityCache.set(ck, n); // the library does not change while the app runs, so the answer for a name is kept: Review asks for every row on every render
+  return n;
+}
 const AMOUNT_BEHAVIOR_PLAIN = {
   Fixed: "Usually about the same amount",
   Variable: "The amount tends to vary",
@@ -301,8 +480,10 @@ function describeFrequencyPattern({ frequencyClass, control, amountBehavior }) {
 /** The valid subcategory options for a given top-level category, used to populate
  *  every subcategory dropdown in the app (Review tab, Rules tab, bulk actions) from
  *  one shared source rather than each UI surface hardcoding its own list. */
+/** Household / Personal is no longer asked (backlog 587), but a value already stored on a row or rule is kept when that row or rule is saved again (604). */
+const keptTag = (category, was) => (category === "Expense" && was && was.category === "Expense" ? was.subCategory || null : null);
 function subCategoryOptionsFor(category) {
-  if (category === "Expense") return TAGS;
+  if (category === "Expense") return []; // Household / Personal is no longer asked or shown (backlog 587, decided 24 Nov); a value already stored stays in the book
   if (category === "Transfer") return TRANSFER_SUB_CATEGORIES;
   if (category === "Income") return INCOME_SUB_CATEGORIES;
   if (category === "Investment") return INVESTMENT_SUB_CATEGORIES;
@@ -382,7 +563,7 @@ function migrateOne(t) {
  *  noise word to MERCHANT_STOPWORDS) retroactively corrects already-imported
  *  transactions' stored keys too, not just future imports. */
 function refreshMerchantKey(t) {
-  if (!t.description || t.merchantLocked) return t; // a merchant name the engine set from the library / the person's answer must survive a reload, or its group stops matching
+  if (!t.description || t.merchantLocked || t.aiKey) return t; // a row read under the AI rule keeps the name it was given (else every reload undid it and its group stopped matching); a merchant name the engine set from the library / the person's answer must survive a reload, or its group stops matching
   const fresh = normalizeMerchant(t.description);
   return fresh === t.merchant ? t : { ...t, merchant: fresh };
 }
@@ -452,7 +633,9 @@ function missingFieldsOf(t, requireGroup) {
   if (requireGroup && (t.category === "Expense" || t.category === "Income") && !t.group) m.push("group");
   if (!t.frequencyClass) m.push("frequencyClass");
   if (isFrequencyEligible(t.frequencyClass) && !t.frequency) m.push("frequency");
-  if (t.category === "Expense" && t.frequencyClass !== "One-Time" && !t.control) m.push("control");
+  // Live books ask Necessary / Lifestyle (unless the library already knows it); control is worked out from it. The demo keeps its own script.
+  if (requireGroup) { if (t.category === "Expense" && !effectiveNecessityOf(t)) m.push("necessity"); }
+  else if (t.category === "Expense" && t.frequencyClass !== "One-Time" && !t.control) m.push("control");
   if (!t.purpose) m.push("purpose");
   if (linkableAccountTypesFor(t.category, t.subCategory).length > 0 && !t.linkedAccountId) m.push("linkedAccountId");
   return m;
@@ -478,6 +661,7 @@ function needsYouOptions(field, sim, accounts, groupNames = []) {
   if (field === "frequencyClass") return plain(FREQUENCY_CLASSES, FREQUENCY_CLASS_PLAIN);
   if (field === "frequency") return plain(FREQUENCIES);
   if (field === "control") return plain(CONTROLS, CONTROL_PLAIN);
+  if (field === "necessity") return plain(NECESSITIES, NECESSITY_PLAIN);
   if (field === "purpose") return plain(PURPOSES);
   if (field === "linkedAccountId") { const types = linkableAccountTypesFor(sim.category, sim.subCategory); return accounts.filter((a) => types.includes(a.type)).map((a) => ({ value: a.id, label: a.nickname })); }
   return [];
@@ -634,6 +818,7 @@ function learnRecurringDay(dates, { domTolerance = 2, confidenceThreshold = 0.7 
  *  to the same real-world thing. */
 function commitmentGroupKey(t, merchantAliases = []) {
   if (t.linkedAccountId) return `acct:${t.linkedAccountId}:${t.category}`;
+  if (t.merchantGroupId) return `mgroup:${t.merchantGroupId}:${t.category}`; // the names the person said are one merchant or person are one pile (V5.3c)
   const raw = t.merchant || t.description;
   const sameCommitmentGroup = merchantAliases.find((g) => g.type === "sameCommitment" && g.variants.includes(raw));
   if (sameCommitmentGroup) return `group:${sameCommitmentGroup.id}:${t.category}`;
@@ -692,8 +877,13 @@ function computeStreamRunRate(monthTotals) {
 
 function computeRecurringCommitments(transactions, accounts, rules, merchantAliases) {
   const groups = {};
+  // A card bill payment is on two statements: the bank debit (the real cash leaving) and the same payment as a credit on the
+  // card's own statement. Only the bank side is a commitment - counting the card-side line as well doubled the occurrences
+  // (19 instead of 10 for one card), inflated the confidence and mixed in card-side rows (audit #185).
+  const cardAccountIds = new Set((accounts || []).filter((a) => a.type === "creditCard").map((a) => a.id));
   transactions
     .filter((t) => t.frequencyClass && isFrequencyEligible(t.frequencyClass))
+    .filter((t) => !(t.category === "Transfer" && cardAccountIds.has(t.accountId)))
     .forEach((t) => {
       const key = commitmentGroupKey(t, merchantAliases);
       if (!groups[key]) groups[key] = [];
@@ -722,6 +912,9 @@ function computeRecurringCommitments(transactions, accounts, rules, merchantAlia
       lastAmount: Math.abs(latest.amount),
       lastSeenDate: latest.date,
       occurrenceCount: sorted.length,
+      // How many separate months these rows fall in - several purchases a month (groceries, deliveries) is a spending
+      // stream, not one monthly bill (audit #185/#202).
+      activeMonths: new Set(dates.map((x) => x.slice(0, 7))).size,
       transactionIds: sorted.map((t) => t.id),
       pattern,
     };
@@ -771,8 +964,17 @@ function computeAmountBehavior(amounts, { deviationThreshold = 0.15, consistency
       forecastAmount: observationCount === 1 ? amounts[0] : null, forecastRange: null,
     };
   }
-  const medianAmount = median(amounts);
-  const withinBand = amounts.filter((a) => Math.abs(a - medianAmount) / medianAmount <= deviationThreshold).length;
+  // A step change: the last 3+ payments are the same amount (within 2%) and the payments before them were different (a
+  // raise, a new price). That is a fixed amount at its new level, not a variable one: judging it over the whole history
+  // kept a household help paid 7,500 for four months in "Expected" because of the old 4,000 (backlog #205).
+  let run = 1;
+  for (let i = observationCount - 1; i > 0; i--) { if (Math.abs(amounts[i - 1] - amounts[i]) <= 0.02 * amounts[i]) run++; else break; }
+  const wholeMedian = median(amounts);
+  const wholeConsistency = amounts.filter((a) => Math.abs(a - wholeMedian) / wholeMedian <= deviationThreshold).length / observationCount;
+  // only where the whole history alone would call it Variable - a one-off odd month in an otherwise fixed payment is not a "raise"
+  const stepChange = run >= 3 && run < observationCount && wholeConsistency < consistencyThreshold ? { from: amounts[observationCount - run - 1], to: amounts[observationCount - 1], payments: run } : null;
+  const medianAmount = stepChange ? stepChange.to : wholeMedian;
+  const withinBand = stepChange ? observationCount : amounts.filter((a) => Math.abs(a - medianAmount) / medianAmount <= deviationThreshold).length;
   const consistencyRatio = withinBand / observationCount;
   const amountBehavior = consistencyRatio >= consistencyThreshold ? "Fixed" : "Variable";
   const confidence = observationCount >= 6 ? "High" : observationCount >= 3 ? "Medium" : "Low";
@@ -780,12 +982,12 @@ function computeAmountBehavior(amounts, { deviationThreshold = 0.15, consistency
   const mad = median(amounts.map((a) => Math.abs(a - medianAmount)));
   const relativeMad = medianAmount !== 0 ? mad / medianAmount : null;
 
-  const recentWindow = amounts.slice(-forecastWindow);
+  const recentWindow = stepChange ? amounts.slice(-stepChange.payments) : amounts.slice(-forecastWindow);
   const forecastAmount = median(recentWindow);
   const sortedRecent = [...recentWindow].sort((a, b) => a - b);
   const forecastRange = { p25: percentile(sortedRecent, 25), median: forecastAmount, p75: percentile(sortedRecent, 75) };
 
-  return { amountBehavior, medianAmount, mad, relativeMad, deviationThreshold, consistencyRatio, observationCount, confidence, forecastAmount, forecastRange };
+  return { amountBehavior, medianAmount, mad, relativeMad, deviationThreshold, consistencyRatio, observationCount, confidence, forecastAmount, forecastRange, stepChange };
 }
 
 /** Amount Behaviour's home is the categorization screen, computed once here and read
@@ -798,17 +1000,21 @@ function computeAmountBehavior(amounts, { deviationThreshold = 0.15, consistency
  *  single, genuinely one-off event. Returns a lookup keyed by the same group key, so a
  *  transaction's own reading is found by recomputing its key and indexing in - the
  *  transaction itself never stores this value directly. */
-function computeAmountBehaviors(transactions, merchantAliases = []) {
+function computeAmountBehaviors(transactions, merchantAliases = [], accounts = []) {
   const groups = {};
+  // Same rule as computeRecurringCommitments: the card-statement side of a bill payment is not a second payment.
+  const cardAccountIds = new Set(accounts.filter((a) => a.type === "creditCard").map((a) => a.id));
   transactions
     .filter((t) => t.frequencyClass === "Recurring" || t.frequencyClass === "Irregular")
+    .filter((t) => !(t.category === "Transfer" && cardAccountIds.has(t.accountId)))
     .forEach((t) => {
       const key = commitmentGroupKey(t, merchantAliases);
       if (!groups[key]) groups[key] = [];
-      groups[key].push(Math.abs(t.amount));
+      groups[key].push({ date: t.date, amount: Math.abs(t.amount) });
     });
   const result = {};
-  Object.entries(groups).forEach(([key, amounts]) => { result[key] = computeAmountBehavior(amounts); });
+  // oldest first: the step-change check and the "recent" forecast both depend on the order
+  Object.entries(groups).forEach(([key, rows]) => { result[key] = computeAmountBehavior(rows.sort((a, b) => a.date.localeCompare(b.date)).map((r) => r.amount)); });
   return result;
 }
 
@@ -852,15 +1058,112 @@ function computeAmountBehaviors(transactions, merchantAliases = []) {
  *  transactions enter the aggregate stream) and computeCashProjection (which
  *  commitments must NOT also generate their own direct event) so a rerouted
  *  commitment can never be counted in both places at once. */
+/** A Monthly-or-unset Income/Expense group with no day-of-month pattern and about two or more rows in each active month
+ *  (a grocery or delivery group: Swiggy, Instamart, Blinkit...). Forecasting it as ONE monthly bill of the median single
+ *  purchase understated it ~35x (Rs 511 against Rs 19,000 a month on the 11 Oct backup); it belongs with the spending
+ *  streams, which sum the month's purchases. */
+function isManyPerMonth(c) {
+  if (c.category !== "Expense" && c.category !== "Income") return false;
+  if (c.pattern && c.pattern.hasPattern) return false;
+  return c.activeMonths > 0 && c.occurrenceCount / c.activeMonths >= 2;
+}
+
 function computeRerouteEligibleKeys(commitments) {
   return new Set(
     commitments
-      .filter((c) => c.pattern.confidenceTier === "estimate" && (!c.frequency || c.frequency === "Monthly"))
+      .filter((c) => (!c.frequency || c.frequency === "Monthly") && (c.pattern.confidenceTier === "estimate" || isManyPerMonth(c)))
       .map((c) => c.key)
   );
 }
 
-function computeForecastStreams(transactions, accounts, commitments, merchantAliases, excludeMonthKey) {
+/** Months (YYYY-MM) an account has a statement for, from its upload history. null when there is nothing to go on, which
+ *  means "assume covered" (an account without recorded periods is not penalised). */
+function statementMonthsOf(account) {
+  const periods = ((account && account.uploadHistory) || []).filter((h) => h && h.periodStart && h.periodEnd);
+  if (periods.length === 0) return null;
+  const set = new Set();
+  periods.forEach((h) => {
+    let [y, m] = h.periodStart.slice(0, 7).split("-").map(Number);
+    const [ey, em] = h.periodEnd.slice(0, 7).split("-").map(Number);
+    for (let i = 0; i < 600 && (y < ey || (y === ey && m <= em)); i++) { set.add(`${y}-${String(m).padStart(2, "0")}`); m++; if (m > 12) { m = 1; y++; } }
+  });
+  return set;
+}
+
+/** One account's monthly rate for a spending stream: the sum over every statement month, counting months from its
+ *  own first spend in the stream to its last, and leaving out months no statement covers (no data is not zero spend; a
+ *  covered month with no spend IS a real zero and stays in). Same first-to-last convention as computeStreamRunRate. */
+function accountRunRate(monthMap, account, lastKey, maxMonths) {
+  const active = Object.keys(monthMap).sort();
+  if (active.length === 0) return { rate: 0, months: 0 };
+  const covered = statementMonthsOf(account);
+  const months = [];
+  let [y, m] = active[0].split("-").map(Number);
+  // Runs to the account's last covered month (a card whose statements end in August has real zeros for any quiet month
+  // up to August, but says nothing about September); with no coverage recorded, to the stream's last active month.
+  const coveredLast = covered ? [...covered].filter((k) => !lastKey || k <= lastKey).sort().pop() : lastKey;
+  const endKey = [active[active.length - 1], coveredLast].filter(Boolean).sort().pop();
+  const [ey, em] = endKey.split("-").map(Number);
+  while (y < ey || (y === ey && m <= em)) {
+    const mk = `${y}-${String(m).padStart(2, "0")}`;
+    if (!covered || covered.has(mk) || monthMap[mk]) months.push(mk);
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  // Every statement month, not a fixed recent window (user decision, 11 Oct) - except the 12-month rule for streams that
+  // do not happen every month (maxMonths = 12): once a year of statements exists, the last 12 months make the yearly total.
+  const recent = maxMonths ? months.slice(-maxMonths) : months;
+  const total = recent.reduce((sum, mk) => sum + (monthMap[mk] || 0), 0);
+  return { rate: recent.length ? total / recent.length : 0, months: recent.length };
+}
+
+/** One line describing a stream's pattern for the Events screens. */
+function streamPatternText(event) {
+  const p = event.pattern;
+  if (!p) return "";
+  const monthly = event.amount + (event.cardChargedAmount || 0);
+  if (p.everyMonth) {
+    const d = Math.max(1, Math.round(p.daysPerMonth));
+    return `about ${d} day${d === 1 ? "" : "s"} a month, ~${inr(monthly / d)} a day, ~${inr(monthly)} a month`;
+  }
+  if (p.basis === "last12") return `${inr(monthly * 12)} a year, about ${inr(monthly)} a month`;
+  const n = event.spanMonths || event.observationMonths || 0;
+  return `~${inr(monthly)} a month, based on ${n} month${n === 1 ? "" : "s"}`;
+}
+
+/** A stream's multiplier for a calendar month (1-12): 1 unless the person has confirmed a normal year, then last year's shape. */
+function streamMonthFactor(stream, month) {
+  return stream && stream.calendarShape ? stream.calendarShape[month - 1] : 1;
+}
+
+function monthKeyAdd(key, delta) {
+  let [y, m] = key.split("-").map(Number);
+  m += delta; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; }
+  return `${y}-${String(m).padStart(2, "0")}`;
+}
+
+/** The shape of a stream, read from its spend days (#202 steps 1-3): how many days a month it happens on, counted from
+ *  where the habit starts (a group that only began in May is not averaged with the empty months before it), and whether
+ *  it shows up in nearly every month (EVERY MONTH = Expected-like) or only sometimes (Projected-like). */
+function computeStreamPattern(monthDays) {
+  const keys = Object.keys(monthDays).sort();
+  if (keys.length === 0) return null;
+  const all = [];
+  let [y, m] = keys[0].split("-").map(Number);
+  const [ey, em] = keys[keys.length - 1].split("-").map(Number);
+  while (y < ey || (y === ey && m <= em)) { all.push(`${y}-${String(m).padStart(2, "0")}`); m++; if (m > 12) { m = 1; y++; } }
+  const days = all.map((k) => (monthDays[k] ? monthDays[k].size : 0));
+  const recentMedian = median(days.slice(-3));
+  let start = days.length - 1;
+  if (recentMedian > 0) { while (start > 0 && days[start - 1] >= 0.5 * recentMedian) start--; } else { start = days.length - 1; }
+  const run = days.slice(start);
+  const daysPerMonth = run.reduce((a, b) => a + b, 0) / run.length;
+  const everyMonth = all.length >= 3 && keys.length / all.length >= 0.9;
+  return { daysPerMonth, habitStart: all[start], habitMonths: run.length, everyMonth, spanMonths: all.length };
+}
+
+/** yearlyAnswers (#216): the person's answer per stream key to "was the last 12 months a normal year?" -
+ *  { kind: "normal" | "own" | "exclude", inflationPct, yearly (own), excludeMonths: ["YYYY-MM"] }. */
+function computeForecastStreams(transactions, accounts, commitments, merchantAliases, excludeMonthKey, yearlyAnswers = {}) {
   const accountType = {};
   accounts.forEach((a) => { accountType[a.id] = a.type; });
   const estimateTierKeys = computeRerouteEligibleKeys(commitments);
@@ -878,11 +1181,17 @@ function computeForecastStreams(transactions, accounts, commitments, merchantAli
       if (excludeMonthKey && mk === excludeMonthKey) return;
       const key = forecastStreamKey(t, merchantAliases);
       if (!groups[key]) {
-        groups[key] = { monthTotals: {}, monthBankTotals: {}, monthCardTotalsByAccount: {}, category: t.category, transactionIds: [] };
+        groups[key] = { monthTotals: {}, monthBankTotals: {}, monthCardTotalsByAccount: {}, byAccount: {}, category: t.category, transactionIds: [] };
       }
       const g = groups[key];
       const amt = Math.abs(t.amount);
       g.monthTotals[mk] = (g.monthTotals[mk] || 0) + amt;
+      if (!g.monthDays) g.monthDays = {};
+      if (!g.monthDays[mk]) g.monthDays[mk] = new Set();
+      g.monthDays[mk].add(t.date);
+      if (!g.byAccount) g.byAccount = {};
+      if (!g.byAccount[t.accountId]) g.byAccount[t.accountId] = {};
+      g.byAccount[t.accountId][mk] = (g.byAccount[t.accountId][mk] || 0) + amt;
       g.transactionIds.push(t.id);
       if (accountType[t.accountId] === "creditCard") {
         if (!g.monthCardTotalsByAccount[t.accountId]) g.monthCardTotalsByAccount[t.accountId] = {};
@@ -893,7 +1202,7 @@ function computeForecastStreams(transactions, accounts, commitments, merchantAli
     });
 
   const result = {};
-  Object.entries(groups).forEach(([key, { monthTotals, monthBankTotals, monthCardTotalsByAccount, category, transactionIds }]) => {
+  Object.entries(groups).forEach(([key, { monthTotals, monthBankTotals, monthCardTotalsByAccount, byAccount, category, transactionIds, monthDays }]) => {
     const sortedMonthKeys = Object.keys(monthTotals).sort();
     // Payment-method split over a recent 6-month window - deliberately independent
     // of the run rate's own full-span calculation (see doc comment above).
@@ -911,7 +1220,67 @@ function computeForecastStreams(transactions, accounts, commitments, merchantAli
       bankRatio: recentTotal > 0 ? recentBank / recentTotal : 1,
       cardRatio: recentTotal > 0 ? cardTotal / recentTotal : 0,
     };
-    result[key] = { ...computeStreamRunRate(monthTotals), category, subCategory2: key.split("|")[1], monthsObserved: sortedMonthKeys, paymentSplit, transactionIds };
+    // The monthly rate is worked out account by account over the account's own recent months (see accountRunRate) - one
+    // account's missing history (a card whose statements start in May) must not dilute another account's real spending.
+    const base = computeStreamRunRate(monthTotals);
+    const coverageOf = Object.fromEntries(accounts.map((a) => [a.id, a]));
+    const pattern = computeStreamPattern(monthDays);
+    const monthsObservedLast = sortedMonthKeys[sortedMonthKeys.length - 1];
+    // How much history stands behind the stream: its accounts' statement months, not only the span between its own spends
+    // (a trip taken once in February still has a full year of statements around it).
+    let histFirst = sortedMonthKeys[0], windowEnd = monthsObservedLast;
+    Object.keys(byAccount).forEach((acctId) => {
+      const a = coverageOf[acctId];
+      if (a && !isOpen(a)) return;
+      const cov = statementMonthsOf(a);
+      if (!cov || cov.size === 0) return;
+      const ks = [...cov].sort();
+      if (ks[0] < histFirst) histFirst = ks[0];
+      const lastOk = ks.filter((k) => !excludeMonthKey || k < excludeMonthKey).pop();
+      if (lastOk && lastOk > windowEnd) windowEnd = lastOk;
+    });
+    const historyMonths = monthsBetweenKeys(histFirst, windowEnd) + 1;
+    const useLast12 = !!pattern && !pattern.everyMonth && historyMonths >= 12;
+    let rate = 0, span = 0;
+    const rawAnswer = useLast12 ? yearlyAnswers[key] : null;
+    const answer = rawAnswer && (rawAnswer.kind === "normal" || rawAnswer.kind === "own" || rawAnswer.kind === "exclude") ? rawAnswer : null;
+    const leftOut = new Set(answer && answer.kind === "exclude" ? (answer.excludeMonths || []) : []);
+    Object.entries(byAccount).forEach(([acctId, monthMap]) => {
+      if (coverageOf[acctId] && !isOpen(coverageOf[acctId])) return; // a closed account's spending is not forecast again
+      const usable = leftOut.size ? Object.fromEntries(Object.entries(monthMap).filter(([mk]) => !leftOut.has(mk))) : monthMap;
+      const r = accountRunRate(usable, coverageOf[acctId], useLast12 ? windowEnd : monthsObservedLast, useLast12 ? 12 : undefined);
+      rate += r.rate; span = Math.max(span, r.months);
+    });
+    // The person's yearly answer (#216): "normal year" = last 12 months plus inflation; "own" = their yearly number / 12.
+    let calendarShape = null;
+    if (answer && base.forecastAmount != null) {
+      const up = 1 + (Number(answer.inflationPct) || 0) / 100;
+      rate = answer.kind === "own" ? (Number(answer.yearly) || 0) / 12 : rate * up;
+      // Where in the year it falls: last year's months, with any left-out months at zero. Mean of the 12 factors is 1.
+      const last12 = Array.from({ length: 12 }, (_, i) => monthKeyAdd(windowEnd, i - 11));
+      const tot = last12.reduce((x, k) => x + (leftOut.has(k) ? 0 : monthTotals[k] || 0), 0);
+      if (tot > 0) {
+        calendarShape = Array(12).fill(0);
+        last12.forEach((k) => { calendarShape[Number(k.slice(5, 7)) - 1] = (leftOut.has(k) ? 0 : monthTotals[k] || 0) / tot * 12; });
+      }
+    }
+    if (base.forecastAmount != null) { base.forecastAmount = rate; base.spanMonths = span; base.occurrencesPerMonth = base.observationCount / Math.max(1, span); }
+    // One-off check (12+ months, sometimes-streams only): a single month that is most of the year's spend is worth asking about.
+    let biggest = null;
+    if (useLast12) {
+      const last12 = sortedMonthKeys.filter((k) => k > monthKeyAdd(windowEnd, -12));
+      const tot = last12.reduce((x, k) => x + monthTotals[k], 0);
+      const top = last12.reduce((b, k) => (!b || monthTotals[k] > monthTotals[b] ? k : b), null);
+      if (top && tot > 0 && monthTotals[top] >= 0.5 * tot && monthTotals[top] >= 20000) biggest = { month: top, amount: monthTotals[top] };
+    }
+    // What the yearly question needs (#216): present for sometimes-streams with a full year behind them, until answered.
+    const yearly = useLast12 ? (() => {
+      const last12 = Array.from({ length: 12 }, (_, i) => monthKeyAdd(windowEnd, i - 11));
+      const months = last12.map((k) => ({ month: k, amount: monthTotals[k] || 0 }));
+      return { total: months.reduce((x, m) => x + m.amount, 0), months, answer: rawAnswer || null };
+    })() : null;
+    const pat = pattern ? { daysPerMonth: pattern.daysPerMonth, habitStart: pattern.habitStart, everyMonth: pattern.everyMonth, basis: useLast12 ? "last12" : "allMonths", biggestMonth: biggest } : null;
+    result[key] = { ...base, pattern: pat, yearly, calendarShape, category, subCategory2: key.split("|")[1], monthsObserved: sortedMonthKeys, paymentSplit, transactionIds };
   });
   return result;
 }
@@ -977,6 +1346,7 @@ function computeGoalTargetAmount(goal, transactions) {
  *  dynamically recomputed against today as time passes), so the target date must be
  *  anchored to when the goal was created, not to today. */
 function computeGoalTargetDate(goal) {
+  if (goal.targetDate) return goal.targetDate; // a planned spend with its own due date (#219)
   const created = new Date(goal.createdAt);
   const totalMonths = Math.round((goal.yearsToGoal || 0) * 12);
   const target = new Date(Date.UTC(created.getUTCFullYear(), created.getUTCMonth() + totalMonths, created.getUTCDate()));
@@ -1073,6 +1443,19 @@ function computeGoalFundingGaps(goals, holdingSnapshots, accounts, transactions)
  *  latestSnapshotDate/actualMonthlyRate default to 0 (no funding at all observed
  *  yet) when the goal has no usable snapshot history - correctly producing a full,
  *  unfunded outflow rather than crashing on missing data. */
+/** Every Short-term goal as a planned spend for the projection (#219): when it is due, what leaves cash, what the investments
+ *  assigned to it bring back, and how it is funded (investments - the original behaviour - or a monthly set-aside, or paid from an account). */
+function computePlannedSpends(goals, holdingSnapshots, accounts, transactions) {
+  return (goals || []).filter((g) => g.type === "shortterm").map((g) => {
+    const date = computeGoalTargetDate(g);
+    const outflow = computeGoalTargetAmount(g, transactions);
+    const method = g.fundingMethod || "investments";
+    let inflow = 0;
+    if (method === "investments") inflow = computeGoalPlannedNet(g, computeGoalFundingSnapshot(g, holdingSnapshots, accounts), outflow, date).redemption;
+    return { goalId: g.id, name: g.name, date, outflow, inflow, method, spendGroup: g.spendGroup || null, payFromAccountId: g.payFromAccountId || null, reserveMonthly: g.reserveMonthly || 0, reserveAlready: g.reserveAlready || 0, createdAt: g.createdAt };
+  });
+}
+
 function computeGoalPlannedNet(goal, snapshot, requiredTargetAmount, targetDateStr) {
   const latestAccumulated = snapshot ? snapshot.latestAccumulated : 0;
   const latestSnapshotDate = snapshot ? snapshot.latestSnapshotDate : targetDateStr;
@@ -1174,11 +1557,12 @@ function computeCashFlowEvents({ transactions = [], accounts = [], merchantAlias
       accountId: c ? c.accountId : null, linkedAccountId: c ? c.linkedAccountId : null,
       frequency: c ? c.frequency : null, occurrenceCount: c ? c.occurrenceCount : null,
       amountBehavior: ab ? ab.amountBehavior : null, amountConfidence: ab ? ab.confidence : null,
-      source: "recurring", confidence: e.confidence, commitmentKey: e.key,
+      source: "recurring", confidence: e.confidence, commitmentKey: e.key, merchantGroup: c ? c.alias : null,
       historicalTransactions, cardSpendBreakdown,
     });
   });
 
+  const plannedForEvents = computePlannedSpends(goals, holdingSnapshots, accounts, transactions);
   // PLANNED - two legs per qualifying goal, never a single netted figure here
   goals.filter((g) => g.type === "shortterm").forEach((g) => {
     const targetDate = computeGoalTargetDate(g);
@@ -1186,6 +1570,11 @@ function computeCashFlowEvents({ transactions = [], accounts = [], merchantAlias
     const snapshot = computeGoalFundingSnapshot(g, holdingSnapshots, accounts);
     const requiredTargetAmount = computeGoalTargetAmount(g, transactions);
     const { redemption, expense } = computeGoalPlannedNet(g, snapshot, requiredTargetAmount, targetDate);
+    if ((g.fundingMethod || "investments") !== "investments") {
+      // Set aside each month, or paid from an account: nothing is sold for it, only the spend itself is planned.
+      events.push({ id: `planned-${g.id}-expense`, date: targetDate, monthOnly: false, status: "PLANNED", direction: "outflow", amount: expense, name: `${g.name} - expense (${g.fundingMethod === "reserve" ? "from your set-aside" : "paid from an account"})`, category: "Expense", source: "planned-goal", confidence: null, goalId: g.id });
+      return;
+    }
     events.push({ id: `planned-${g.id}-redemption`, date: targetDate, monthOnly: false, status: "PLANNED", direction: "inflow", amount: redemption, name: `${g.name} - redemption`, category: "Investment", source: "planned-goal", confidence: null, goalId: g.id });
     events.push({ id: `planned-${g.id}-expense`, date: targetDate, monthOnly: false, status: "PLANNED", direction: "outflow", amount: expense, name: `${g.name} - expense`, category: "Expense", source: "planned-goal", confidence: null, goalId: g.id });
   });
@@ -1210,21 +1599,24 @@ function computeCashFlowEvents({ transactions = [], accounts = [], merchantAlias
     // fixes. Income is unaffected - there's no "charged to a card" concept for it,
     // so bankRatio is always 1.
     const bankRatio = s.category === "Expense" && s.paymentSplit ? s.paymentSplit.bankRatio : 1;
-    const displayAmount = s.forecastAmount * bankRatio;
-    const cardChargedAmount = s.forecastAmount - displayAmount;
+    const displayAmount0 = s.forecastAmount * bankRatio;
+    const cardChargedAmount0 = s.forecastAmount - displayAmount0;
     // Entirely card-charged (bank portion is exactly zero) - nothing to show under
     // this category directly; the full amount already appears via the card payment.
-    if (displayAmount <= 0) return;
+    if (displayAmount0 <= 0) return;
     const historicalTransactions = (s.transactionIds || []).map((id) => transactionById[id]).filter(Boolean);
     let y = sy, m = sm;
     for (let i = 0; i <= monthSpan; i++) {
+      const f = streamMonthFactor(s, m); // 1 unless a normal year was confirmed (#216)
+      const offset = plannedOffset(plannedForEvents, s.subCategory2, y, m); // a planned spend in this group stands in for the allowance (#219)
+      const displayAmount = Math.max(0, displayAmount0 * f - offset), cardChargedAmount = cardChargedAmount0 * f;
       events.push({
         id: `projected-${key}-${y}-${m}`, date: null, monthOnly: true, year: y, month: m,
         status: "PROJECTED", direction: s.category === "Income" ? "inflow" : "outflow",
         amount: displayAmount, name: s.subCategory2 || key, category: s.category,
         source: "projected-stream", confidence: s.confidence, streamKey: key,
         observationMonths: (s.monthsObserved || []).length, typicalOccurrenceAmount: s.typicalOccurrenceAmount,
-        occurrencesPerMonth: s.occurrencesPerMonth, cardChargedAmount: cardChargedAmount > 0 ? cardChargedAmount : null,
+        occurrencesPerMonth: s.occurrencesPerMonth, pattern: s.pattern || null, spanMonths: s.spanMonths, cardChargedAmount: cardChargedAmount > 0 ? cardChargedAmount : null,
         historicalTransactions,
       });
       m++; if (m > 12) { m = 1; y++; }
@@ -1354,8 +1746,33 @@ function rollupEventsByLevel(events) {
  *  themselves have no historical versioning anywhere in the app, so PLANNED legs
  *  reflect today's current goals, not necessarily what existed as of that month -
  *  a known, flagged limitation rather than a silently wrong one. */
-function computeCashFlowPerformance(transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, monthKeys) {
+/** #95: which side of the Cash Flow Performance table an event belongs on. Both
+ *  sides are judged on the same basis - money that actually left or entered the
+ *  person's BANK accounts - so nothing is counted twice:
+ *   "count"   - Income, Expense and every Debt Payment (loan EMIs, card bills). A Debt
+ *               Payment is whatever the person classified it as; it is never dropped
+ *               because of where it was linked.
+ *   "funding" - an Investment inflow (a redemption). Shown as information only;
+ *               redemptions are need-based, so they are never forecast.
+ *   "moved"   - Self transfers, External, Debt Add and money put into investments.
+ *               Not part of Actual vs Forecast.
+ *   "skip"    - anything on a credit card or investment account: a card purchase is
+ *               already represented by the bank's card-bill payment. */
+function classifyPerformanceEvent(e, accountType) {
+  if (e.accountId && accountType[e.accountId] !== "bank") return "skip";
+  if (e.category === "Investment") return e.direction === "inflow" ? "funding" : "moved";
+  if (e.category === "Transfer") {
+    return e.subCategory === "Debt Payment" ? "count" : "moved";
+  }
+  return "count";
+}
+
+function computeCashFlowPerformance(transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, monthKeys, yearlyAnswers = {}) {
   const results = {};
+  const perfAccountType = {};
+  accounts.forEach((a) => { perfAccountType[a.id] = a.type; });
+  const perfTxById = {}; // an ACTUAL event carries only its transaction id
+  transactions.forEach((t) => { perfTxById[t.id] = t; });
   monthKeys.forEach((mk) => {
     const [y, m] = mk.split("-").map(Number);
     const firstDay = `${mk}-01`;
@@ -1365,8 +1782,8 @@ function computeCashFlowPerformance(transactions, accounts, rules, merchantAlias
     const trainingTxns = transactions.filter((t) => t.date < firstDay);
     const trainingSnapshots = holdingSnapshots.filter((s) => s.asOfDate < firstDay);
     const commitments = computeRecurringCommitments(trainingTxns, accounts, rules, merchantAliases);
-    const amountBehaviors = computeAmountBehaviors(trainingTxns, merchantAliases);
-    const forecastStreams = computeForecastStreams(trainingTxns, accounts, commitments, merchantAliases, null);
+    const amountBehaviors = computeAmountBehaviors(trainingTxns, merchantAliases, accounts);
+    const forecastStreams = computeForecastStreams(trainingTxns, accounts, commitments, merchantAliases, null, yearlyAnswers);
     // horizonMonths: 1, NOT 0 - computeCashProjection's endDateStr formula (day =
     // sd-1) breaks for horizonMonths=0 when startDateStr is the 1st of a month:
     // day 0 rolls back to the LAST DAY OF THE PREVIOUS MONTH, producing an
@@ -1390,13 +1807,31 @@ function computeCashFlowPerformance(transactions, accounts, rules, merchantAlias
       startDateStr: firstDay, endDateStr: lastDay, todayStr: lastDay,
     });
 
-    const actualEvents = events.filter((e) => e.status === "ACTUAL");
-    const projectedEvents = events.filter((e) => e.status !== "ACTUAL");
+    const actualAll = events.filter((e) => e.status === "ACTUAL");
+    const actualCounted = actualAll.filter((e) => classifyPerformanceEvent(e, perfAccountType) === "count");
+    // One-Time items are never forecast, so they are listed apart from Actual and the Difference.
+    const isOneTime = (e) => (perfTxById[e.transactionId] || {}).frequencyClass === "One-Time";
+    const actualEvents = actualCounted.filter((e) => !isOneTime(e));
+    const oneOffItems = actualCounted.filter(isOneTime).map((e) => {
+      const t = perfTxById[e.transactionId] || {};
+      return { date: e.date, label: t.merchant || t.description || e.name, category: e.category, signed: e.direction === "inflow" ? e.amount : -e.amount };
+    }).sort((x, y) => (x.date < y.date ? -1 : 1));
+    const projectedEvents = events.filter((e) => e.status !== "ACTUAL" && classifyPerformanceEvent(e, perfAccountType) === "count");
+    // Information only, never part of the Difference.
+    const moved = { fromInvestments: 0, other: 0 };
+    actualAll.forEach((e) => {
+      const kind = classifyPerformanceEvent(e, perfAccountType);
+      const signed = e.direction === "inflow" ? e.amount : -e.amount;
+      if (kind === "funding") moved.fromInvestments += e.amount;
+      else if (kind === "moved") moved.other += signed;
+    });
 
     results[mk] = {
       monthKey: mk, label: monthLabel(mk),
       actual: rollupEventsByLevel(actualEvents), projected: rollupEventsByLevel(projectedEvents),
       trainingTransactionCount: trainingTxns.length,
+      hasHistory: trainingTxns.length > 0, moved,
+      oneOff: { total: oneOffItems.reduce((sum, i) => sum + i.signed, 0), items: oneOffItems },
     };
   });
   return results;
@@ -1454,7 +1889,7 @@ function computeProjectedSavingsRate(eventSummary) {
  *  inventing a different one). Distinct from computeProjectedSavingsRate, which is
  *  entirely forward-looking. excludeMonthKey (normally today's real calendar month)
  *  drops the still-in-progress month, same reasoning as computeForecastStreams. */
-function computeActualSavingsRate(transactions, trailingMonths, excludeMonthKey) {
+function computeActualSavingsRate(transactions, trailingMonths, excludeMonthKey, loanInterest) {
   const byMonth = {};
   transactions.forEach((t) => {
     if (t.category !== "Income" && t.category !== "Expense") return;
@@ -1464,6 +1899,7 @@ function computeActualSavingsRate(transactions, trailingMonths, excludeMonthKey)
     if (t.category === "Income" && t.direction === "credit") byMonth[mk].income += t.amount;
     if (t.category === "Expense") byMonth[mk].expense += Math.abs(t.amount);
   });
+  addLoanInterest(byMonth, loanInterest); // interest on loans (debt schedules) is expense; principal is not
   const months = Object.keys(byMonth).sort().slice(-trailingMonths);
   const income = months.reduce((s, mk) => s + byMonth[mk].income, 0);
   const expense = months.reduce((s, mk) => s + byMonth[mk].expense, 0);
@@ -1633,7 +2069,7 @@ function computeCardPaymentRefinement(commitments, amountBehaviors, forecastStre
   return { excludedRecurringKeys, refinedDebtPaymentAmounts, cardBehavioral, cardSpendBreakdowns };
 }
 
-function computeCashProjection(startBalance, startDateStr, horizonMonths, { commitments = [], amountBehaviors = {}, forecastStreams = {}, accounts = [], cashBuffer = 0 } = {}) {
+function computeCashProjection(startBalance, startDateStr, horizonMonths, { commitments = [], amountBehaviors = {}, forecastStreams = {}, accounts = [], cashBuffer = 0, plannedSpends = [] } = {}) {
   const [sy, sm, sd] = startDateStr.split("-").map(Number);
   // Inclusive of the LAST day of the horizon, not the first day of the period after -
   // a 1-month horizon from Jan 1 ends Jan 31, not Feb 1.
@@ -1644,7 +2080,10 @@ function computeCashProjection(startBalance, startDateStr, horizonMonths, { comm
   const reroutedKeys = computeRerouteEligibleKeys(commitments);
 
   const events = [];
+  // a commitment paid from an account that has been closed no longer happens (backlog #195)
+  const closedAccountIds = new Set((accounts || []).filter((a) => !isOpen(a)).map((a) => a.id));
   commitments.forEach((c) => {
+    if (closedAccountIds.has(c.accountId)) return;
     // Card-charged Expense commitments are excluded entirely - their cash impact
     // belongs to the card's own Debt Payment settlement below, not a second, direct
     // outflow of their own (see computeCardPaymentRefinement).
@@ -1655,7 +2094,9 @@ function computeCashProjection(startBalance, startDateStr, horizonMonths, { comm
     // event here too would double-count it.
     if (reroutedKeys.has(c.key)) return;
     let ty = sy, tm = sm;
-    for (let i = 0; i <= horizonMonths; i++) {
+    // Through the month the horizon ends in. From the 29th-31st the end date can spill into the month after (30 Nov + 3 months = "30 Feb" = 1 Mar), and that month's events are inside the range (backlog 638).
+    const lastMonthOffset = Math.max(horizonMonths, monthsBetweenKeys(`${sy}-${String(sm).padStart(2, "0")}`, endDateStr.slice(0, 7)));
+    for (let i = 0; i <= lastMonthOffset; i++) {
       const projection = projectOccurrenceForMonth(c, ty, tm);
       if (projection.recurs) {
         const ab = amountBehaviors[c.key];
@@ -1693,11 +2134,11 @@ function computeCashProjection(startBalance, startDateStr, horizonMonths, { comm
   // directly - the card-paid portion's cash impact is already represented via the
   // refined Debt Payment amount above, so including it again here would double-
   // count the same spend twice.
-  const totalIrregularExpenseMonthly = allowanceStreams.filter((s) => s.category === "Expense").reduce((sum, s) => {
+  const irregularExpenseIn = (year, month) => allowanceStreams.filter((s) => s.category === "Expense").reduce((sum, s) => {
     const bankRatio = s.paymentSplit ? s.paymentSplit.bankRatio : 1;
-    return sum + s.forecastAmount * bankRatio;
+    return sum + Math.max(0, s.forecastAmount * bankRatio * streamMonthFactor(s, month) - plannedOffset(plannedSpends, s.subCategory2, year, month));
   }, 0);
-  const totalIrregularIncomeMonthly = allowanceStreams.filter((s) => s.category === "Income").reduce((sum, s) => sum + s.forecastAmount, 0);
+  const irregularIncomeIn = (month) => allowanceStreams.filter((s) => s.category === "Income").reduce((sum, s) => sum + s.forecastAmount * streamMonthFactor(s, month), 0);
 
   const dailyStates = [];
   let balance = startBalance;
@@ -1710,12 +2151,15 @@ function computeCashProjection(startBalance, startDateStr, horizonMonths, { comm
     const dayEvents = events.filter((e) => e.date === dateStr);
     let committedDelta = 0;
     dayEvents.forEach((e) => { committedDelta += e.amount; balance += e.amount; });
-    const dailyIrregularNet = (totalIrregularIncomeMonthly - totalIrregularExpenseMonthly) / daysInThisMonth;
+    const plannedDelta = plannedDeltaOn(plannedSpends, dateStr); // planned spends (Short-term goals) landing today (#219)
+    const reservedToday = reservedTotalOn(plannedSpends, dateStr); // money set aside inside the balance today (#221)
+    balance += plannedDelta;
+    const dailyIrregularNet = (irregularIncomeIn(d.getUTCMonth() + 1) - irregularExpenseIn(d.getUTCFullYear(), d.getUTCMonth() + 1)) / daysInThisMonth;
     const allowanceApplied = dateStr !== startDateStr ? dailyIrregularNet : 0;
     if (dateStr !== startDateStr) balance += dailyIrregularNet;
     balance = Math.round(balance * 100) / 100;
     if (balance < minBalance) { minBalance = balance; minDate = dateStr; }
-    dailyStates.push({ date: dateStr, balance, events: dayEvents, committedDelta, allowanceApplied });
+    dailyStates.push({ date: dateStr, balance, events: dayEvents, committedDelta, allowanceApplied, plannedDelta, reserved: reservedToday });
     d.setUTCDate(d.getUTCDate() + 1);
   }
 
@@ -1737,13 +2181,16 @@ function computeCashProjection(startBalance, startDateStr, horizonMonths, { comm
   };
 }
 
-/** Median monthly discretionary (Variable) spend across recent complete months - the
- *  daily rate used to spread an estimate across the remaining days of an in-progress
- *  month. Deliberately excludes the currently-viewed month itself, since a partial
+/** Median monthly Irregular spend (Expense rows whose How often is Irregular: not Recurring, not One-Time;
+ *  Necessary and Lifestyle both) across the last 6 complete months before the viewed month - the basis of
+ *  the daily estimate that stands in, on the Calendar projection, for everyday spending that has no due date.
+ *  Recurring rows are not counted here because they are already dated commitment events on that projection.
+ *  Deliberately excludes the currently-viewed month itself, since a partial
  *  month's actual-so-far total isn't a fair stand-in for a typical whole month, and
  *  would understate the real average the earlier it's checked in a month. Median, not
  *  mean, so one unusually large month doesn't skew the daily estimate - same
- *  reasoning as the existing suggested-budget calculation on the Cash Flow screen. */
+ *  reasoning as the existing suggested-budget calculation on the Cash Flow screen.
+ *  (V5.3e step 5d, backlog 594: this used to filter on the old sub category value "Variable", which current rows no longer carry, so it found nothing.) */
 /** Walks forward month by month across a date range - not bound to a single
  *  calendar month the way the Calendar grid's monthEvents is - and collects every
  *  commitment occurrence that falls inside it, including month-known-but-day-
@@ -1773,35 +2220,50 @@ function computeUpcomingCommitmentEvents(commitments, fromDateStr, toDateStr) {
   return events;
 }
 
-function computeMedianMonthlyDiscretionary(transactions, viewYear, viewMonth) {
+function computeMedianMonthlyIrregular(transactions, viewYear, viewMonth) {
   const currentMonthKey = `${viewYear}-${String(viewMonth).padStart(2, "0")}`;
   const monthTotals = {};
   transactions.forEach((t) => {
-    if (t.category === "Expense" && t.subCategory === "Variable") {
+    if (t.category === "Expense" && t.frequencyClass === "Irregular") {
       const mk = t.date.slice(0, 7);
-      if (mk === currentMonthKey) return;
-      monthTotals[mk] = (monthTotals[mk] || 0) + Math.abs(t.amount);
+      if (mk >= currentMonthKey) return;
+      monthTotals[mk] = (monthTotals[mk] || 0) + (t.direction === "credit" ? -t.amount : t.amount); // a refund reduces spend
     }
   });
   const recentMonths = Object.keys(monthTotals).sort().slice(-6);
   return median(recentMonths.map((mk) => monthTotals[mk]));
 }
 
+/** What to take off each remaining day of the viewed month for Irregular spending (decided 23 Nov, backlog 594):
+ *  a typical month's Irregular spend (the median above) less what has already been spent on Irregular rows this
+ *  month up to today, never below zero, spread evenly over the days still to come. Before, the whole typical month
+ *  was spread over the remaining days whatever had already been spent. */
+function computeDailyIrregularEstimate(transactions, viewYear, viewMonth, todayStr) {
+  const mk = `${viewYear}-${String(viewMonth).padStart(2, "0")}`;
+  const typical = computeMedianMonthlyIrregular(transactions, viewYear, viewMonth);
+  const spent = transactions
+    .filter((t) => t.category === "Expense" && t.frequencyClass === "Irregular" && t.date.slice(0, 7) === mk && t.date <= todayStr)
+    .reduce((sum, t) => sum + (t.direction === "credit" ? -t.amount : t.amount), 0);
+  const daysRemaining = new Date(viewYear, viewMonth, 0).getDate() - Number(todayStr.slice(8, 10));
+  if (daysRemaining <= 0) return 0;
+  return Math.max(0, typical - spent) / daysRemaining;
+}
+
 /** Walks forward day by day from today's real, resolved bank balance through the end
  *  of the viewed month, applying known commitment occurrences on their exact expected
- *  days plus an evenly-spread daily share of typical discretionary spend - the
+ *  days plus an evenly-spread daily share of typical Irregular spend - the
  *  forward-looking mirror of resolveAccountBalanceForPeriod's backward-looking
  *  resolver, not a reuse of it, since projecting forward and resolving backward are
- *  genuinely different problems. Today itself gets no discretionary share added -
+ *  genuinely different problems. Today itself gets no Irregular share added -
  *  the starting balance, resolved as of today, already reflects whatever's actually
  *  been spent today if it's been imported; adding another day's worth on top would
  *  double-count it. Only non-"actual" events (projected/overdue) get applied day by
  *  day - real transactions dated today or earlier are already baked into the
- *  starting balance by the resolver. committedDelta and discretionaryApplied are
+ *  starting balance by the resolver. committedDelta and irregularApplied are
  *  tracked as their own fields, not just folded into balance - a chart or tooltip
- *  built on this needs to show discretionary as visibly distinct from known
+ *  built on this needs to show Irregular spend as visibly distinct from known
  *  commitments, never blended into one line that looks more certain than it is. */
-function computeProjectedDailyBalances(startBalance, todayStr, monthEndStr, monthEvents, dailyDiscretionary) {
+function computeProjectedDailyBalances(startBalance, todayStr, monthEndStr, monthEvents, dailyIrregular) {
   const results = [];
   let balance = startBalance;
   let d = new Date(todayStr + "T00:00:00Z");
@@ -1811,9 +2273,9 @@ function computeProjectedDailyBalances(startBalance, todayStr, monthEndStr, mont
     const dayEvents = monthEvents.filter((e) => e.date === dateStr && e.kind !== "actual");
     let committedDelta = 0;
     dayEvents.forEach((e) => { const amt = e.direction === "credit" ? e.amount : -e.amount; committedDelta += amt; balance += amt; });
-    const discretionaryApplied = dateStr > todayStr ? dailyDiscretionary : 0;
-    balance -= discretionaryApplied;
-    results.push({ date: dateStr, balance: Math.round(balance * 100) / 100, events: dayEvents, committedDelta, discretionaryApplied });
+    const irregularApplied = dateStr > todayStr ? dailyIrregular : 0;
+    balance -= irregularApplied;
+    results.push({ date: dateStr, balance: Math.round(balance * 100) / 100, events: dayEvents, committedDelta, irregularApplied });
     d.setUTCDate(d.getUTCDate() + 1);
   }
   return results;
@@ -1827,9 +2289,16 @@ const PALETTE = {
   "Income-Interest": "#4A7A6E",
   "Income-Others": "#8FA089",
   Investment: "#3E7C8C",
-  "Expense-Fixed": "#55606B",
-  "Expense-Variable-Household": "#A8703A",
-  "Expense-Variable-Personal": "#B98A4E",
+  // V5.3e step 5d (backlog 593): one colour per expense line, Necessary (cool), Lifestyle (warm), Not set (grey); shade by Recurring / Irregular / One-Time.
+  "Expense-Necessary-Recurring": "#3F4C57",
+  "Expense-Necessary-Irregular": "#55606B",
+  "Expense-Necessary-OneTime": "#7B8791",
+  "Expense-Lifestyle-Recurring": "#A8703A",
+  "Expense-Lifestyle-Irregular": "#B98A4E",
+  "Expense-Lifestyle-OneTime": "#CFA770",
+  "Expense-NotSet-Recurring": "#8E8574",
+  "Expense-NotSet-Irregular": "#A59C8B",
+  "Expense-NotSet-OneTime": "#BDB5A6",
   Transfer: "#9C8F78",
   Uncategorized: "#9C4A34",
 };
@@ -1945,6 +2414,31 @@ function buildSpreadsheetSample(rawRows, maxRows = 15) {
     .join("\n");
 }
 
+
+/** A photo or scan of a page (png, jpg, webp) as the base64 and type the model takes. Loan schedules can be sent
+ *  this way instead of a PDF. A phone photo is usually a few MB; over 15 MB is refused with a plain message. */
+const PHOTO_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+function isPhotoFile(file) { return !!file && /\.(png|jpe?g|webp)$/i.test(file.name || ""); }
+function readPhotoFile(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 15 * 1024 * 1024) { reject(new Error("That photo is larger than 15 MB. Take it again at a lower quality, or crop it to the table.")); return; }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Couldn't read that photo."));
+    reader.onload = () => {
+      const url = String(reader.result || "");
+      const base64 = url.slice(url.indexOf(",") + 1);
+      resolve({ mimeType: PHOTO_TYPES[(file.name.split(".").pop() || "").toLowerCase()] || "image/png", base64 });
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/** The page images of a loan account summary (a PDF's pages, or a photo), as the reader takes them (backlog 701). A password PDF throws, as elsewhere. */
+async function loadLoanSummaryImages(file, pwd) {
+  if (isPhotoFile(file)) { const p = await readPhotoFile(file); return [{ mimeType: p.mimeType, data: p.base64 }]; }
+  const { images } = await renderPdfPagesAsImages(file, pwd || undefined);
+  return images.map((data) => ({ mimeType: "image/png", data }));
+}
 
 /** An .xlsx file is a ZIP archive; a pasted logo or letterhead at the top of the sheet
  *  lives as a raw image file inside it (xl/media/image1.png, etc.) — invisible to
@@ -2254,7 +2748,7 @@ function resolveBalanceAsOfDate(account, transactions, targetDate) {
 
   const uploadHistory = account?.uploadHistory || [];
   const coveringBatch = uploadHistory.find((h) => h.periodStart <= targetDate && targetDate <= h.periodEnd);
-  if (!coveringBatch) return { value: basePoint.balance, tier: "estimate", exact: false };
+  if (!coveringBatch) return { value: basePoint.balance, tier: "estimate", exact: false, basedOn: basePoint.asOfDate };
 
   const acctId = account.id;
   const bridgeTxns = transactions.filter((t) => t.accountId === acctId && t.date > basePoint.asOfDate && t.date <= targetDate);
@@ -2287,24 +2781,12 @@ function resolveAccountBalanceForPeriod(account, transactions, periodStart, peri
 function computeAggregateCashBalance(bankAccounts, transactions, asOfDateStr) {
   let known = true, total = 0;
   bankAccounts.forEach((a) => {
+    if (!isOpenOn(a, asOfDateStr)) return; // a closed account holds no cash from the day it closed
     const res = resolveAccountBalanceForPeriod(a, transactions, "2000-01-01", asOfDateStr, "closing");
     if (res.value === null) { known = false; return; }
     total += res.value;
   });
   return known ? total : null;
-}
-
-/** Every period-like signal an upload has, as comparable keys. An entry can have up to
- *  three: the derived range (earliest-to-latest transaction date, always present), an
- *  explicitly printed statement-period range (when the statement prints one and AI
- *  extraction caught it), and a single printed statement date (when that's all the
- *  statement shows instead of a range). */
-function periodKeysFor(entry) {
-  const keys = [];
-  if (entry.periodStart && entry.periodEnd) keys.push(`range:${entry.periodStart}|${entry.periodEnd}`);
-  if (entry.extractedPeriodStart && entry.extractedPeriodEnd) keys.push(`range:${entry.extractedPeriodStart}|${entry.extractedPeriodEnd}`);
-  if (entry.statementDate) keys.push(`date:${entry.statementDate}`);
-  return keys;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2320,6 +2802,7 @@ function periodKeysFor(entry) {
  *  it being visible anywhere. */
 function computeInstrumentKey(h) {
   if (h.isin && h.isin.trim()) return { key: `isin:${h.isin.trim().toUpperCase()}`, reliable: true };
+  if (h.ticker && String(h.ticker).trim()) return { key: `ticker:${String(h.ticker).trim().toUpperCase()}`, reliable: true };
   if (h.folioNumber && h.folioNumber.trim() && h.name) return { key: `folio:${h.folioNumber.trim()}|${h.name.trim().toLowerCase()}`, reliable: true };
   const name = (h.name || "").trim().toLowerCase();
   const amc = (h.amc || "").trim().toLowerCase();
@@ -2467,11 +2950,22 @@ function computeAverageMonthlyExpense(transactions, trailingMonths = 6) {
   return Math.round((total / months.length) * 100) / 100;
 }
 
+/** What a usual month sends to loans (backlog 820): the "Debt payment" transfers that go to a loan, averaged over the same months as spending.
+ *  A credit card bill payment is left out because the card's spending is already counted when it is spent. A loan's payments are not in the spending figure above. */
+function computeAverageMonthlyLoanPayments(transactions, accounts, trailingMonths = 6) {
+  const typeOf = {}; (accounts || []).forEach((a) => { typeOf[a.id] = a.type; });
+  const spendMonths = [...new Set(transactions.filter((t) => t.category === "Expense").map((t) => t.date.slice(0, 7)))].sort().slice(-trailingMonths);
+  if (spendMonths.length === 0) return 0;
+  const inWindow = new Set(spendMonths);
+  const total = transactions.reduce((sum, t) => (t.category === "Transfer" && t.subCategory === "Debt Payment" && t.direction !== "credit" && typeOf[t.linkedAccountId] !== "creditCard" && inWindow.has(t.date.slice(0, 7)) ? sum + t.amount : sum), 0);
+  return Math.round((total / spendMonths.length) * 100) / 100;
+}
+
 /** Every current holding, one entry per instrument, from each investment account's
  *  LATEST snapshot — the pool a near-term goal (Emergency Fund or otherwise, anything
  *  due in under a year) picks specific liquid/safe funds from, rather than drawing an
  *  amount from the portfolio's total value the way longer-term goals do. */
-function buildHoldingsIndex(accounts, holdingSnapshots) {
+function buildHoldingsIndex(accounts, holdingSnapshots, otherInvestments = []) {
   const investmentAccounts = accounts.filter((a) => a.type === "demat" || a.type === "mutualFund");
   const index = [];
   investmentAccounts.forEach((acct) => {
@@ -2486,6 +2980,21 @@ function buildHoldingsIndex(accounts, holdingSnapshots) {
       });
     });
   });
+  // Deposits, PF, gold and the like can be tagged to a goal too (backlog 787). Each one is a single line: its newest value, with a deposit's interest so far worked out.
+  // Their key starts "acct:"; kind "other" keeps them out of the market portfolio total the pooled goals draw from.
+  if (otherInvestments && otherInvestments.length) {
+    const rolled = rollFdEntries(accounts, otherInvestments, new Date().toISOString().slice(0, 10));
+    accounts.filter((a) => a.type === "otherInvestment").forEach((acct) => {
+      const mine = rolled.filter((e) => e.accountId === acct.id).sort((x, y) => String(x.asOfDate).localeCompare(String(y.asOfDate)));
+      const last = mine[mine.length - 1];
+      if (!last) return;
+      index.push({
+        instrumentKey: "acct:" + acct.id, name: acct.nickname, accountId: acct.id, accountNickname: acct.assetSubtype || "Other investment",
+        sectorOrCategory: acct.assetSubtype, investedValue: last.investedValue, investedValueUnknown: last.investedValue === null || last.investedValue === undefined,
+        currentValue: last.currentValue || 0, kind: "other", asOfDate: String(last.asOfDate).slice(0, 10),
+      });
+    });
+  }
   return index;
 }
 
@@ -2524,12 +3033,13 @@ function computeNearTermGoalTracking(goal, holdingsIndex, accounts, holdingSnaps
   const missingHoldings = [];
   (goal.assignedInstrumentKeys || []).forEach((key) => {
     const h = byKey[key];
+    const part = sharePct(goal, key) / 100; // the share of the holding that counts for this goal (a whole holding by default)
     if (h) {
-      invested += h.investedValue;
-      current += h.currentValue;
-      assignedHoldings.push(h);
+      invested += (h.investedValue || 0) * part;
+      current += (h.currentValue || 0) * part;
+      assignedHoldings.push(part < 1 ? { ...h, share: part * 100 } : h);
     } else {
-      const lastKnown = findLastKnownHolding(key, accounts, holdingSnapshots);
+      const lastKnown = key.startsWith("acct:") ? null : findLastKnownHolding(key, accounts, holdingSnapshots);
       missingHoldings.push(lastKnown || { instrumentKey: key, name: "(unknown holding)", investedValue: 0, currentValue: 0, asOfDate: null });
     }
   });
@@ -2545,13 +3055,23 @@ function computeNearTermGoalTracking(goal, holdingsIndex, accounts, holdingSnaps
 /** Future value of today's cost, inflated forward, and what that translates to as
  *  either a lumpsum you'd need today or a monthly SIP — both computed and shown side
  *  by side, since which one to actually use is the person's decision, not the app's.
- *  SIP uses the standard annuity-DUE formula (money invested at the START of each
- *  month, the normal SIP convention), not annuity-ordinary. */
-function computeGoalMath(costToday, inflationRatePct, returnRatePct, years) {
+ *  Since 13 Dec (decision D2, backlog 764) the return is a TRUE annual rate: "12% a year"
+ *  means money grows 12% over a year, so the monthly rate is (1 + 12%)^(1/12) - 1, and
+ *  each month's SIP goes in at the END of the month. (Before, 12% was read as 1% a month
+ *  compounding, which is 12.68% a year, with money going in at the start of the month;
+ *  that asked for slightly less than the stated rate needs.) The card says this in
+ *  "How this is worked out" (goalMathNote).
+ *  opts.amountBasis "onDate": the amount entered is what is wanted on the date, so it is not inflated.
+ *  opts.stepUpPct: the monthly amount is raised by this % at each yearly step; the result then also
+ *  carries sipStartRequired, the first year's monthly amount. */
+function computeGoalMath(costToday, inflationRatePct, returnRatePct, years, opts) {
   const inflation = inflationRatePct / 100, returnRate = returnRatePct / 100;
-  const targetCorpus = Math.round(costToday * Math.pow(1 + inflation, years) * 100) / 100;
+  const o = opts || {};
+  const targetCorpus = o.amountBasis === "onDate"
+    ? Math.round(costToday * 100) / 100
+    : Math.round(costToday * Math.pow(1 + inflation, years) * 100) / 100;
   const lumpsumRequired = Math.round((targetCorpus / Math.pow(1 + returnRate, years)) * 100) / 100;
-  const monthlyRate = returnRate / 12;
+  const monthlyRate = Math.pow(1 + returnRate, 1 / 12) - 1;
   const months = Math.round(years * 12);
   let sipRequired;
   if (months <= 0) {
@@ -2559,10 +3079,27 @@ function computeGoalMath(costToday, inflationRatePct, returnRatePct, years) {
   } else if (monthlyRate === 0) {
     sipRequired = Math.round((targetCorpus / months) * 100) / 100;
   } else {
-    const annuityFactor = ((Math.pow(1 + monthlyRate, months) - 1) / monthlyRate) * (1 + monthlyRate);
+    const annuityFactor = (Math.pow(1 + monthlyRate, months) - 1) / monthlyRate;
     sipRequired = Math.round((targetCorpus / annuityFactor) * 100) / 100;
   }
-  return { targetCorpus, lumpsumRequired, sipRequired };
+  const out = { targetCorpus, lumpsumRequired, sipRequired };
+  const step = Number(o.stepUpPct) || 0;
+  if (step > 0 && months > 0) {
+    // First-year amount c, raised by step% every 12 months, each paid at month end and grown to the date.
+    let factor = 0;
+    for (let k = 1; k <= months; k++) factor += Math.pow(1 + step / 100, Math.floor((k - 1) / 12)) * Math.pow(1 + monthlyRate, months - k);
+    out.sipStartRequired = Math.round((targetCorpus / factor) * 100) / 100;
+  }
+  return out;
+}
+
+/** The goal fields computeGoalMath reads besides the four numbers: how the amount was entered and the yearly increase. */
+function goalMathOpts(g) { return { amountBasis: g.amountBasis, stepUpPct: g.sipStepUpPct }; }
+
+/** The one plain sentence under a goal's monthly figure that says how it was worked out (decision D2, "How this is worked out"). */
+function goalMathNote(returnRatePct, stepUpPct) {
+  const r = Number(returnRatePct) || 0;
+  return `Worked out with ${r}% a year growth (a true yearly rate, not ${r}% added every month), money put in at the end of each month${Number(stepUpPct) > 0 ? `, and raised ${stepUpPct}% every year` : ""}. A guide, not a promise.`;
 }
 
 /** Whole calendar months between two dates (not days÷30) - so "Jan 15 to Mar 1" reads
@@ -2589,6 +3126,14 @@ function monthsBetween(startDateStr, endDateStr) {
  *  Growth on the TRACKED portion uses the portfolio's OWN current/invested ratio — the
  *  same logic as the Investments screen itself, so a goal's real progress is a direct
  *  reflection of actual performance, never a separate assumption layered on top. */
+/** The usual month's income: Income credits averaged over the last six months that had any (same reading as the affordability bundle). */
+function computeAverageMonthlyIncome(transactions) {
+  const byMonth = {};
+  transactions.forEach((t) => { if (t.category !== "Income" || t.direction !== "credit") return; const mk = t.date.slice(0, 7); byMonth[mk] = (byMonth[mk] || 0) + t.amount; });
+  const months = Object.keys(byMonth).sort().slice(-6);
+  return months.length ? months.reduce((s, mk) => s + byMonth[mk], 0) / months.length : 0;
+}
+
 function computeGoalsTracking(goals, portfolioInvested, portfolioCurrentValue, todayStr) {
   const sorted = [...goals].sort((a, b) => a.createdAt - b.createdAt);
   const growthMultiplier = portfolioInvested > 0 ? portfolioCurrentValue / portfolioInvested : 1;
@@ -2609,7 +3154,12 @@ function computeGoalsTracking(goals, portfolioInvested, portfolioCurrentValue, t
     if (!g.sipPlannedMonthly || !g.sipStartDate) return;
     const elapsed = monthsBetween(g.sipStartDate, todayStr);
     const totalMonths = Math.round((g.yearsToGoal || 0) * 12);
-    const sipTargetSoFar = Math.round(Math.min(g.sipPlannedMonthly * elapsed, g.sipPlannedMonthly * totalMonths) * 100) / 100;
+    // C8: with a yearly increase the planned amount rises by that share at each 12th month, so the sum so far is stepped, not flat.
+    const stepUp = Number(g.sipStepUpPct) > 0 ? 1 + Number(g.sipStepUpPct) / 100 : 1;
+    const monthsCounted = Math.min(elapsed, totalMonths);
+    let planned = 0;
+    for (let k = 0; k < monthsCounted; k++) planned += g.sipPlannedMonthly * Math.pow(stepUp, Math.floor(k / 12));
+    const sipTargetSoFar = Math.round((stepUp === 1 ? Math.min(g.sipPlannedMonthly * elapsed, g.sipPlannedMonthly * totalMonths) : planned) * 100) / 100;
     const absorbed = Math.max(0, Math.min(sipTargetSoFar, remainingForSip));
     remainingForSip -= absorbed;
     results[g.id].autoAbsorbed = absorbed;
@@ -2623,7 +3173,32 @@ function computeGoalsTracking(goals, portfolioInvested, portfolioCurrentValue, t
     results[g.id] = { ...results[g.id], trackedInvested, trackedCurrentValue, growth: Math.round((trackedCurrentValue - trackedInvested) * 100) / 100 };
   });
 
-  return { perGoal: results, manualOverAllocated, totalManualRequested, portfolioInvested };
+  return { perGoal: results, manualOverAllocated, totalManualRequested, portfolioInvested, growthMultiplier };
+}
+
+/** Every goal's progress, from tagged holdings where a goal has them (backlog 787). A goal with tags counts exactly the value of its tagged
+ *  holdings (each times its share); those holdings come OUT of the pool, so no money is counted twice. A long-term goal with no tags keeps the
+ *  earlier reading (an amount set aside from the pool, and the planned monthly amount), flagged source "pooled" so the screen can say so.
+ *  A goal that is achieved or archived has let its holdings go and counts nothing. */
+function computeAllGoalsTracking(goals, { holdingsIndex, accounts, holdingSnapshots, portfolioInvested, portfolioCurrent, todayStr }) {
+  const perGoal = {};
+  let taggedMarketInvested = 0;
+  const pooled = [];
+  const zero = { manualClaimed: 0, manualShortfall: 0, autoAbsorbed: 0, sipTargetSoFar: 0, sipShortfall: 0, trackedInvested: 0, trackedCurrentValue: 0, growth: 0, assignedHoldings: [], missingHoldings: [] };
+  goals.forEach((g) => {
+    if (!holdsTags(g)) { perGoal[g.id] = { ...zero, source: "released" }; return; }
+    if ((g.assignedInstrumentKeys || []).length > 0 || (g.yearsToGoal || 0) < 1) {
+      const r = computeNearTermGoalTracking(g, holdingsIndex, accounts, holdingSnapshots);
+      const byKey = {}; holdingsIndex.forEach((h) => { byKey[h.instrumentKey] = h; });
+      (g.assignedInstrumentKeys || []).forEach((k) => { if (byKey[k] && byKey[k].kind !== "other") taggedMarketInvested += (byKey[k].investedValue || 0) * sharePct(g, k) / 100; });
+      perGoal[g.id] = { ...zero, trackedInvested: r.trackedInvested, trackedCurrentValue: r.trackedCurrentValue, growth: r.growth, source: (g.assignedInstrumentKeys || []).length > 0 ? "tags" : "none",
+        taggedCount: (g.assignedInstrumentKeys || []).length, missingCount: r.missingHoldings.length, assignedHoldings: r.assignedHoldings, missingHoldings: r.missingHoldings };
+    } else pooled.push(g);
+  });
+  const pool = Math.max(0, portfolioInvested - taggedMarketInvested);
+  const t = computeGoalsTracking(pooled, pool, portfolioCurrent * (portfolioInvested > 0 ? pool / portfolioInvested : 1), todayStr);
+  pooled.forEach((g) => { perGoal[g.id] = { ...t.perGoal[g.id], source: "pooled", growthMultiplier: t.growthMultiplier }; });
+  return { perGoal, manualOverAllocated: t.manualOverAllocated, totalManualRequested: t.totalManualRequested, portfolioInvested: pool, taggedMarketInvested };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2697,6 +3272,23 @@ function computeDebtSummary(schedules, todayStr) {
     totalPeriods: periods.length,
     loanComplete: futurePeriods.length === 0,
   };
+}
+
+/** One loan's summary read from the MODEL (V5.5): its schedule rows, in the model store. Holds the same answer as `computeDebtSummary` (model/loanModel.test.cjs
+ *  runs the two side by side). Whenever the model does not hold the same months the saved schedules do (a row it refused, say), the figure worked out from the
+ *  saved schedules is kept instead, so a screen never shows a different outstanding because of where it was read from. */
+function debtSummaryOf(store, schedules, accountId, todayStr) {
+  const mine = (schedules || []).filter((s) => s.accountId === accountId);
+  const fromModel = store ? modelSelectors.loanSummary(store, accountId, todayStr, { expectedPeriods: Object.keys(mergeDebtEntries(mine)).length }) : null;
+  return fromModel || computeDebtSummary(mine, todayStr);
+}
+
+/** Every loan together (Home's debt line): each loan read on its own with `debtSummaryOf` (its own saved-schedule fallback included) and the figures summed, the
+ *  way Net Worth and the Debt screen do. Backlog 692: Home used to merge all saved schedules by month, so two loans with a row for the same month counted once. */
+function debtSummaryOfAll(store, schedules, todayStr) {
+  const ids = new Set((schedules || []).map((s) => s.accountId));
+  if (store) modelSelectors.loansWithAnchor(store).forEach((id) => ids.add(id));
+  return modelSelectors.sumLoanSummaries([...ids].map((id) => debtSummaryOf(store, schedules, id, todayStr)));
 }
 
 /** Same derivation logic already proven for market-tracked holdings (Units × Price
@@ -2821,15 +3413,106 @@ const DOCUMENT_CLASSIFY_SCHEMA = {
   properties: {
     documentCategory: {
       type: "STRING",
-      enum: ["bank_statement", "credit_card_statement", "equity_holding", "mutual_fund_holding", "nps_holding", "ulip_holding", "debt_schedule", "other_investment_statement", "unknown"],
-      description: "What kind of financial document this is. 'bank_statement' is a savings/current account transaction history. 'credit_card_statement' is a credit card transaction/billing statement. 'equity_holding' is a stock/demat holdings export (has ISIN, Sector, or LTP/Current Price columns/mentions). 'mutual_fund_holding' is a mutual fund holdings export (has Folio Number, AMC, Scheme Name, or NAV columns/mentions). 'nps_holding' is an NPS (National Pension System) statement — often has PRAN, scheme/fund manager name, units, and NAV; structurally treat it like a mutual fund holding. 'ulip_holding' is a ULIP (unit-linked insurance) fund-value statement — often has Policy Number, fund name, units, and NAV; structurally treat it like a mutual fund holding too. 'debt_schedule' is a loan amortization schedule (opening balance, EMI, principal, interest, closing balance per period). 'other_investment_statement' is a single-balance investment account with no regular trading activity — a PF passbook, or a gold/property valuation. Use 'unknown' only if genuinely unclear from what's visible, including a document that appears to mix several of these categories together (e.g. an NSDL/CDSL consolidated statement covering both equity and mutual funds in one file) - do not force a single-category guess onto a document that isn't really one.",
+      enum: ["bank_statement", "credit_card_statement", "equity_holding", "mutual_fund_holding", "nps_holding", "ulip_holding", "insurance_policy", "debt_schedule", "loan_account_summary", "loan_account_statement", "fd_receipt", "sgb_certificate", "pf_passbook", "other_investment_statement", "investment_unclear", "unknown"],
+      description: "What kind of financial document this is. 'bank_statement' is a savings/current account transaction history. 'credit_card_statement' is a credit card transaction/billing statement. 'equity_holding' is a stock/demat holdings export (has ISIN, Sector, or LTP/Current Price columns/mentions), or a brokerage or stock plan account statement (for example from a US broker) listing stocks and a core cash account with ticker symbols, quantities and values, often in a currency other than rupees; shares an employer's plan has vested sit in such an account and are read here, not as an other investment. 'mutual_fund_holding' is a mutual fund holdings export (has Folio Number, AMC, Scheme Name, or NAV columns/mentions). 'nps_holding' is an NPS (National Pension System) statement — often has PRAN, scheme/fund manager name, units, and NAV; structurally treat it like a mutual fund holding. 'ulip_holding' is a ULIP (unit-linked insurance) fund-value statement — often has Policy Number, fund name, units, and NAV; structurally treat it like a mutual fund holding too. It lists funds with units and a value as of a date; it is not the policy document. 'insurance_policy' is an insurance policy document of any kind (life, term, health, motor, home, travel or other) — a policy schedule, certificate, welcome letter, renewal notice or premium receipt. It states the cover (sum assured or sum insured), the policy term, the premium and when it is due, and usually a nominee or insured members, riders or benefits, and terms and conditions. A ULIP policy document is 'insurance_policy', not 'ulip_holding', because it describes the cover and premium, not a list of funds with units and NAV. 'debt_schedule' is a loan amortization schedule (opening balance, EMI, principal, interest, closing balance per period). 'loan_account_summary' is a lender's loan account summary page (a portal page or PDF showing one loan's totals as of a date: loan amount, principal and interest recovered, current interest rate, EMI, next EMI due date, remaining tenure, loan type), with no period-by-period rows; a table of instalments is 'debt_schedule', not this. 'loan_account_statement' is a lender's statement of account for one loan over a period (for example 'statement of account for the period 01-APR-26 to 05-DEC-26'): the loan account number, the borrowers and a table of the payments the lender received, each with an accounting date, an effective date, a document number and an amount; it is not a bank statement (which is the person's own account) and not a table of future instalments. 'fd_receipt' is a fixed or recurring deposit receipt, advice or statement: deposit amount, interest rate, deposit date, maturity date and maturity amount. 'sgb_certificate' is a sovereign gold bond certificate or holding statement that is NOT part of a demat account: series, grams, issue price, 2.5 per cent interest, maturity; a depository statement listing a gold bond with its ISIN and quantity is a demat statement, so 'equity_holding'. 'pf_passbook' is an EPF or PPF passbook or statement: contributions, interest, opening and closing balance. 'other_investment_statement' is any other single-balance investment with no market price and no regular trading activity — a gold or property valuation, a chit fund passbook. Use 'investment_unclear' for a document that is clearly an investment document but that mixes market holdings with others, or that cannot be told apart (e.g. an NSDL/CDSL consolidated statement covering both equity and mutual funds in one file) - do not force a single-category guess onto a document that isn't really one. Use 'unknown' only if it is not any of these.",
     },
     institution: { type: "STRING", nullable: true, description: "The bank, broker, insurer, or platform name, if identifiable from a title, logo caption, letterhead, or a repeated label. Null if genuinely not findable — never guessed." },
+    accountHolderName: { type: "STRING", nullable: true, description: "For a bank, credit card, holdings, NPS, PF or loan statement: the name of the account holder or customer exactly as printed (the first named holder if there are several). Null if no person name is printed, or for an insurance policy. Never guess or build a name from an email address or a transaction." },
+    coHolderNames: { type: "ARRAY", nullable: true, items: { type: "STRING" }, description: "Only when the statement prints more than one holder (a joint account or a joint loan): every other holder's name exactly as printed, in the order printed, after the first named holder. Null or empty if there is only one holder. Never guess." },
     confidence: { type: "STRING", enum: ["high", "medium", "low"], description: "How confident this classification is, based on how clearly the document matches one category over the others." },
     reasoning: { type: "STRING", description: "One short, plain sentence naming what specifically indicated this category — e.g. specific column headers seen, or terms like 'EMI' or 'NAV'." },
   },
   required: ["documentCategory", "confidence"],
 };
+
+/** The second look (backlog 658): the person said a file is "another investment", so it is named again from the other-investment kinds only.
+ *  Same input as callDocumentClassify; the answer can only be one of those kinds, and "other_investment_statement" sends it to the fallback reader. */
+const OTHER_SECOND_LOOK_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    documentCategory: { type: "STRING", enum: SECOND_LOOK_CATEGORIES, description: "Which kind of investment document this is. 'fd_receipt' is a fixed or recurring deposit receipt, advice or statement (deposit amount, interest rate, deposit and maturity dates). 'sgb_certificate' is a sovereign gold bond certificate or holding statement not in a demat account. 'pf_passbook' is an EPF or PPF passbook or statement. 'other_investment_statement' is anything else with a single balance and no market price, such as a gold or property valuation or a chit fund passbook." },
+    institution: { type: "STRING", nullable: true, description: "The bank, issuer or institution if printed. Null if not findable; never guessed." },
+    confidence: { type: "STRING", enum: ["high", "medium", "low"], description: "How clearly the document matches one kind." },
+    reasoning: { type: "STRING", description: "One short sentence naming the words that decided it." },
+  },
+  required: ["documentCategory", "confidence"],
+};
+async function callOtherSecondLook(inputParts, apiKey, aiModel) {
+  const effectiveModel = aiModel || "gemini-3.6-flash";
+  const preamble = "You are looking at the first part of a document the person says is an investment that is not a market holding (not shares or mutual funds). Name which kind it is from the choices given. This is a CLASSIFICATION step only: do not extract any figure.";
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${effectiveModel}:generateContent`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [...inputParts, { text: preamble }] }],
+        generationConfig: { maxOutputTokens: 1000, responseMimeType: "application/json", responseSchema: OTHER_SECOND_LOOK_SCHEMA },
+      }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `Request failed (HTTP ${response.status}).`);
+  const textPart = (data.candidates?.[0]?.content?.parts || []).find((p) => typeof p.text === "string" && !p.thought);
+  if (!textPart) throw new Error("No usable response from the model.");
+  return JSON.parse(textPart.text.replace(/```json|```/g, "").trim());
+}
+
+/** Readers of their own for an other-investment kind (documentRoute.readerFor). Empty until each is built (FD/RD receipt, gold bond, PF passbook):
+ *  a kind with no entry is read by callOtherInvestmentExtract. A reader function is (images, apiKey, model) => the fields the form takes. */
+async function callFdReceiptExtract(images, apiKey, aiModel) {
+  const effectiveModel = aiModel || "gemini-3.6-flash";
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${effectiveModel}:generateContent`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [...images.map((b) => ({ inlineData: { mimeType: "image/png", data: b } })), { text: FD_RECEIPT_PROMPT }] }],
+        generationConfig: { maxOutputTokens: 2000, responseMimeType: "application/json", responseSchema: FD_RECEIPT_SCHEMA },
+      }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `Request failed (HTTP ${response.status}).`);
+  const textPart = (data.candidates?.[0]?.content?.parts || []).find((p) => typeof p.text === "string" && !p.thought);
+  if (!textPart) throw new Error("No usable response from the model.");
+  return fdReceiptFields(JSON.parse(textPart.text.replace(/```json|```/g, "").trim()));
+}
+/** The gold bond certificate reader (V5.7 step 6, backlog 651). Same call as above; the clean-up is sgbCertificateFields. */
+async function callSgbCertificateExtract(images, apiKey, aiModel) {
+  const effectiveModel = aiModel || "gemini-3.6-flash";
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${effectiveModel}:generateContent`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [...images.map((b) => ({ inlineData: { mimeType: "image/png", data: b } })), { text: SGB_CERTIFICATE_PROMPT }] }],
+        generationConfig: { maxOutputTokens: 2000, responseMimeType: "application/json", responseSchema: SGB_CERTIFICATE_SCHEMA },
+      }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `Request failed (HTTP ${response.status}).`);
+  const textPart = (data.candidates?.[0]?.content?.parts || []).find((p) => typeof p.text === "string" && !p.thought);
+  if (!textPart) throw new Error("No usable response from the model.");
+  return sgbCertificateFields(JSON.parse(textPart.text.replace(/```json|```/g, "").trim()));
+}
+/** The PF and PPF passbook reader (V5.7 step 7, backlog 347, 655). One category, two documents: it asks the EPF passbook reader first, and only if the
+ *  document is not an EPF passbook asks the PPF statement reader. Returns the form's fields plus `pf` (balances, events, checks); nothing is saved here. */
+async function callPfPassbookExtract(images, apiKey, aiModel) {
+  const epf = await askEpfPassbook(images, apiKey, aiModel);
+  const fromEpf = epfFields(epf.answer);
+  if (fromEpf) return fromEpf;
+  if (epf.answer && epf.answer.document_type === "epf_passbook") throw new Error("That looks like an EPF passbook, but the closing balances could not be read. Try the PDF again, or type the balance in.");
+  const ppf = await askPpfStatement(images, apiKey, aiModel);
+  const fromPpf = ppfFields(ppf.answer);
+  if (fromPpf) return fromPpf;
+  throw new Error("I could not read that as an EPF passbook or a PPF statement. Type the balance in, with its date.");
+}
+const OTHER_READERS = { fd_receipt: "fd", sgb_certificate: "sgb", pf_passbook: "pf" };
+const OTHER_READER_FUNCTIONS = { fd: callFdReceiptExtract, sgb: callSgbCertificateExtract, pf: callPfPassbookExtract };
 
 /** inputParts is a plain array of Gemini content parts — either image parts (from a
  *  rendered PDF page) or a single text part (a spreadsheet sample) — the function
@@ -2838,11 +3521,12 @@ async function callDocumentClassify(inputParts, apiKey, aiModel) {
   const effectiveModel = aiModel || "gemini-3.6-flash";
   const preamble = [
     "You are looking at the first part of a financial document — could be a bank statement, credit card",
-    "statement, an equity/demat holdings export, a mutual fund holdings export, an NPS or ULIP statement, a",
-    "loan amortization schedule, or a single-balance investment statement (like a PF passbook or a gold/property",
-    "valuation). Identify which of these categories it is, and the institution if identifiable. This is a",
+    "statement, an equity/demat holdings export, a mutual fund holdings export, an NPS or ULIP fund statement, an",
+    "insurance policy document, a",
+    "loan amortization schedule, or a single-balance investment statement (like a PF passbook, a fixed deposit",
+    "receipt, a gold bond certificate or a gold/property valuation). Identify which of these categories it is, and the institution if identifiable. This is a",
     "CLASSIFICATION step only — do not extract any transaction or holding data yet, just determine what kind of",
-    "document this is.",
+    "document this is, and read the account holder's name only if one is printed.",
   ].join("\n");
   const parts = [...inputParts, { text: preamble }];
   const response = await fetch(
@@ -2873,50 +3557,50 @@ async function callDocumentClassify(inputParts, apiKey, aiModel) {
 /* any UI.                                                                  */
 /* ------------------------------------------------------------------------ */
 
-/** The current, "as-of-today" Net Worth figure - Assets (bank balances + latest
- *  investment holding values + latest other-investment values) minus Liabilities
- *  (credit card balances + current debt outstanding, sourced from each loan's
- *  amortization schedule via computeDebtSummary). Each account type's contribution
- *  comes from wherever ITS most current, real data actually lives (lastKnownBalance
- *  for bank/CC, the latest holding snapshot for investments, the schedule's current
- *  period for debt) - not from one shared "balance" field, since each account type's
- *  balance is confirmed through a genuinely different mechanism. */
-function computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules) {
-  const bankTotal = accounts.filter((a) => a.type === "bank").reduce((s, a) => s + (a.lastKnownBalance || 0), 0);
-  // A credit card's balance is a LIABILITY (money owed), not an asset — kept separate
-  // from bank totals and subtracted, same treatment as Debt.
-  const creditCardOwed = accounts.filter((a) => a.type === "creditCard").reduce((s, a) => s + (a.lastKnownBalance || 0), 0);
-
-  const investmentAccounts = accounts.filter((a) => a.type === "demat" || a.type === "mutualFund");
-  let marketTrackedValue = 0;
-  investmentAccounts.forEach((acct) => {
-    const snaps = holdingSnapshots.filter((s) => s.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
-    if (snaps.length > 0) marketTrackedValue += snaps[snaps.length - 1].totalCurrentValue || 0;
-  });
-
-  const otherInvestmentAccounts = accounts.filter((a) => a.type === "otherInvestment");
-  let otherInvestmentsValue = 0;
-  otherInvestmentAccounts.forEach((acct) => {
-    const entries = otherInvestments.filter((e) => e.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
-    if (entries.length > 0) otherInvestmentsValue += entries[entries.length - 1].currentValue || 0;
-  });
-
-  const debtAccounts = accounts.filter((a) => a.type === "debt");
+/** The current Net Worth figure: assets less liabilities.
+ *
+ *  Version 2 step V4: this now reads the MODEL. Each account's contribution is
+ *  worked out from its dated readings rather than taken from lastKnownBalance, a
+ *  figure stored on the account and overwritten on every import (backlog 354, 404).
+ *  Two calculations of the same number will drift eventually; there is now one.
+ *
+ *  The totals it returns are unchanged, which the golden fixtures check. What is
+ *  new is that each figure knows its own date, so a screen can say how current it
+ *  is - see `dated` and `undated` on the result, and AsOfPanel.
+ *
+ *  An account carrying only lastKnownBalance, with no dated reading behind it, is
+ *  still counted and listed in `undated`. The model will not invent a date for it;
+ *  dropping the money would be the worse answer. */
+function computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules, anchorSource) {
   const todayStr = new Date().toISOString().slice(0, 10);
+  const { store: rebuilt } = modelFromAppState({
+    accounts: accounts || [], transactions: [],
+    holdingSnapshots: holdingSnapshots || [], otherInvestments: rollFdEntries(accounts || [], otherInvestments || [], todayStr), // a fixed deposit's interest so far, worked out from its printed terms (model/fdTerms.js)
+    debtSchedules: debtSchedules || [],
+  });
+  const store = carryLoanAnchors(rebuilt, anchorSource); // a loan's anchors live in the app's one store, not in the lists the rebuilt one is made from (backlog 702)
+  const m = netWorthByType(store, modelSelectors, todayStr, accounts);
+
+  // Debt is a loan's outstanding at its current period, read from the model's schedule rows (V5.5; `debtSummaryOf` keeps the old figure
+  // whenever the model does not hold the same months). The schedule's closing balances are also Positions now, but they are read by period, not by day.
   let totalDebt = 0;
-  debtAccounts.forEach((acct) => {
-    const schedules = debtSchedules.filter((s) => s.accountId === acct.id);
-    if (schedules.length > 0) {
-      const summary = computeDebtSummary(schedules, todayStr);
+  (accounts || []).filter((a) => a.type === "debt").forEach((acct) => {
+    const schedules = (debtSchedules || []).filter((s) => s.accountId === acct.id);
+    if (schedules.length > 0 || modelSelectors.loanAnchor(store, acct.id, todayStr)) {
+      const summary = debtSummaryOf(store, schedules, acct.id, todayStr);
       if (summary.hasData) totalDebt += summary.currentOutstanding;
     }
   });
 
-  const totalAssets = Math.round((bankTotal + marketTrackedValue + otherInvestmentsValue) * 100) / 100;
-  const totalLiabilities = Math.round((creditCardOwed + totalDebt) * 100) / 100;
+  const round = (n) => Math.round(n * 100) / 100;
+  const totalAssets = round(m.bankTotal + m.marketTrackedValue + m.otherInvestmentsValue);
+  const totalLiabilities = round(m.creditCardOwed + totalDebt);
   return {
-    bankTotal, creditCardOwed, marketTrackedValue, otherInvestmentsValue, totalDebt,
-    totalAssets, totalLiabilities, netWorth: Math.round((totalAssets - totalLiabilities) * 100) / 100,
+    bankTotal: m.bankTotal, creditCardOwed: m.creditCardOwed,
+    marketTrackedValue: m.marketTrackedValue, otherInvestmentsValue: m.otherInvestmentsValue,
+    totalDebt, totalAssets, totalLiabilities,
+    netWorth: round(totalAssets - totalLiabilities),
+    dated: m.dated, undated: m.undated,
   };
 }
 
@@ -2928,31 +3612,32 @@ function computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, de
  *  no discrete "previous debt snapshot" event the way there is for a bank import or a
  *  holdings statement, so debt is held constant in both calculations rather than inventing
  *  an arbitrary comparison date for it. */
-function computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInvestments, debtSchedules) {
+function computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInvestments, debtSchedules, anchorSource) {
   const secondToLast = (sorted) => (sorted.length >= 2 ? sorted[sorted.length - 2] : sorted[sorted.length - 1]);
 
-  const bankTotal = accounts.filter((a) => a.type === "bank").reduce((s, a) => {
-    const hist = [...(a.balanceHistory || [])].map((h) => (h.asOfDate ? h : { ...h, asOfDate: h.date })).sort((x, y) => x.asOfDate.localeCompare(y.asOfDate));
-    if (hist.length === 0) return s + (a.lastKnownBalance || 0);
-    return s + secondToLast(hist).balance;
-  }, 0);
-  const creditCardOwed = accounts.filter((a) => a.type === "creditCard").reduce((s, a) => {
-    const hist = [...(a.balanceHistory || [])].map((h) => (h.asOfDate ? h : { ...h, asOfDate: h.date })).sort((x, y) => x.asOfDate.localeCompare(y.asOfDate));
-    if (hist.length === 0) return s + (a.lastKnownBalance || 0);
-    return s + secondToLast(hist).balance;
-  }, 0);
-
-  const investmentAccounts = accounts.filter((a) => a.type === "demat" || a.type === "mutualFund");
-  let marketTrackedValue = 0;
-  investmentAccounts.forEach((acct) => {
-    const snaps = holdingSnapshots.filter((s) => s.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
-    if (snaps.length > 0) marketTrackedValue += secondToLast(snaps).totalCurrentValue || 0;
+  // Version 2 step V4 (backlog 404): the bank, card and market lines are rolled back
+  // by the model, from each account's own second-latest reading. Same rule as before,
+  // read from one place instead of three near-identical walks of balanceHistory.
+  const { store: rebuiltPrev } = modelFromAppState({
+    accounts: accounts || [], transactions: [],
+    holdingSnapshots: holdingSnapshots || [], otherInvestments: [],
+    debtSchedules: debtSchedules || [],
   });
+  const store = carryLoanAnchors(rebuiltPrev, anchorSource);
+  const prev = netWorthByTypePrevious(store, modelSelectors, accounts);
+  const bankTotal = prev.bankTotal;
+  const creditCardOwed = prev.creditCardOwed;
+  const marketTrackedValue = prev.marketTrackedValue;
 
+  // Other investments stay on the old path: the importer does not carry those
+  // entries into the model yet, and the model's fallback for an account with no
+  // readings is today's stored balance - the one answer a comparison against the
+  // past must not give.
   const otherInvestmentAccounts = accounts.filter((a) => a.type === "otherInvestment");
   let otherInvestmentsValue = 0;
+  const rolledOther = rollFdEntries(accounts, otherInvestments, new Date().toISOString().slice(0, 10));
   otherInvestmentAccounts.forEach((acct) => {
-    const entries = otherInvestments.filter((e) => e.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
+    const entries = rolledOther.filter((e) => e.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
     if (entries.length > 0) otherInvestmentsValue += secondToLast(entries).currentValue || 0;
   });
 
@@ -2962,8 +3647,8 @@ function computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInv
   let totalDebt = 0;
   debtAccounts.forEach((acct) => {
     const schedules = debtSchedules.filter((s) => s.accountId === acct.id);
-    if (schedules.length > 0) {
-      const summary = computeDebtSummary(schedules, todayStr);
+    if (schedules.length > 0 || modelSelectors.loanAnchor(store, acct.id, todayStr)) {
+      const summary = debtSummaryOf(store, schedules, acct.id, todayStr);
       if (summary.hasData) totalDebt += summary.currentOutstanding;
     }
   });
@@ -2982,15 +3667,15 @@ function computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInv
  *  named limitation: an account with no data point before the cutoff contributes 0 for
  *  that period, not its current balance — honest given what's actually known as of that
  *  date, but it can understate early history if an account existed in reality before it
- *  was ever imported into the app. Debt uses computeDebtSummary's own native point-in-time
- *  support directly, since that's amortization math, not an import-dependent snapshot. */
-function computeNetWorthAsOfDate(accounts, holdingSnapshots, otherInvestments, debtSchedules, cutoffDateStr) {
+ *  was ever imported into the app. Debt is the loan's outstanding at that date, read from the model's schedule rows (`loanStore`, built once by the caller;
+ *  V5.5); without one, or when the model does not hold the saved schedules' months, the figure worked out from the saved schedules is used. */
+function computeNetWorthAsOfDate(accounts, holdingSnapshots, otherInvestments, debtSchedules, cutoffDateStr, loanStore) {
   const latestOnOrBefore = (sorted, dateField) => {
     const eligible = sorted.filter((x) => x[dateField] <= cutoffDateStr);
     return eligible.length > 0 ? eligible[eligible.length - 1] : null;
   };
 
-  const bankTotal = accounts.filter((a) => a.type === "bank").reduce((s, a) => {
+  const bankTotal = accounts.filter((a) => a.type === "bank" && isOpen(a)).reduce((s, a) => {
     const hist = [...(a.balanceHistory || [])].map((h) => (h.asOfDate ? h : { ...h, asOfDate: h.date })).sort((x, y) => x.asOfDate.localeCompare(y.asOfDate));
     const point = latestOnOrBefore(hist, "asOfDate");
     return s + (point ? point.balance : 0);
@@ -3011,18 +3696,21 @@ function computeNetWorthAsOfDate(accounts, holdingSnapshots, otherInvestments, d
 
   const otherInvestmentAccounts = accounts.filter((a) => a.type === "otherInvestment");
   let otherInvestmentsValue = 0;
+  const rolledOtherAsOf = rollFdEntries(accounts, otherInvestments, cutoffDateStr);
   otherInvestmentAccounts.forEach((acct) => {
-    const entries = otherInvestments.filter((e) => e.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
+    const entries = rolledOtherAsOf.filter((e) => e.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
     const point = latestOnOrBefore(entries, "asOfDate");
     if (point) otherInvestmentsValue += point.currentValue || 0;
   });
 
   const debtAccountsAsOf = accounts.filter((a) => a.type === "debt");
+  const storeForDebt = loanStore || (debtAccountsAsOf.length > 0 && (debtSchedules || []).length > 0
+    ? modelFromAppState({ accounts, transactions: [], holdingSnapshots: [], otherInvestments: [], debtSchedules }).store : null);
   let totalDebtAsOf = 0;
   debtAccountsAsOf.forEach((acct) => {
     const schedules = debtSchedules.filter((s) => s.accountId === acct.id);
-    if (schedules.length > 0) {
-      const summary = computeDebtSummary(schedules, cutoffDateStr);
+    if (schedules.length > 0 || (storeForDebt && modelSelectors.loanAnchor(storeForDebt, acct.id, cutoffDateStr))) {
+      const summary = debtSummaryOf(storeForDebt, schedules, acct.id, cutoffDateStr);
       if (summary.hasData) totalDebtAsOf += summary.currentOutstanding;
     }
   });
@@ -3121,7 +3809,7 @@ function buildExpenseChangeBundle(transactions) {
   transactions.forEach((t) => {
     if (t.category !== "Expense") return;
     const mk = t.date.slice(0, 7);
-    const bucket = pillClass(t.category, t.subCategory, t.frequencyClass);
+    const bucket = pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t));
     const signed = t.direction === "credit" ? -t.amount : t.amount;
     if (!byMonth[mk]) byMonth[mk] = { total: 0, buckets: {} };
     byMonth[mk].total += signed;
@@ -3149,7 +3837,73 @@ function buildExpenseChangeBundle(transactions) {
 /** Current vs. previous month's savings rate — the bundle behind "Why did my savings
  *  rate fall?". Savings rate = (Income − Expense) / Income, same definition used on
  *  the Cash Flow screen itself. */
-function buildSavingsRateBundle(transactions) {
+/** The cash free to use (as the Home "free to park" figure works it out) as it stood at each of the last `count` month-ends, from the rows up to that day only (learner L16).
+ *  Only month-ends with at least 3 months of rows before them are used. Money set aside for planned spends is not known for past days, so only the cushion (plus the
+ *  bank cash set aside in an Emergency fund goal) is taken off. Returns [{ date, amount }] oldest first; amount is 0 when nothing was free. A month-end on which the cash is unknown (a bank account with no balance yet) is left out. */
+function deployableAtMonthEnds(transactions, accounts, rules, merchantAliases, yearlyAnswers, cushion, todayStr, count, extra) {
+  const keys = [...new Set(transactions.map((t) => t.date.slice(0, 7)))].sort();
+  if (keys.length < 4) return [];
+  const bank = accounts.filter((a) => a.type === "bank"), out = [];
+  const todayKey = todayStr.slice(0, 7);
+  const monthEnds = keys.slice(3).map((k) => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).toISOString().slice(0, 10)).filter((d) => d < todayStr && d.slice(0, 7) < todayKey);
+  monthEnds.slice(-count).forEach((D) => {
+    const sliced = transactions.filter((t) => t.date <= D);
+    const cash = computeAggregateCashBalance(bank, sliced, D);
+    if (cash === null) return; // a bank account with no balance yet on that day: the cash then is unknown, so the month-end is left out (not counted as nothing free)
+    const nextKey = new Date(Date.UTC(+D.slice(0, 4), +D.slice(5, 7), 1)).toISOString().slice(0, 7);
+    const commitments = computeRecurringCommitments(sliced, accounts, rules, merchantAliases);
+    const streams = computeForecastStreams(sliced, accounts, commitments, merchantAliases, nextKey, yearlyAnswers);
+    const behaviors = computeAmountBehaviors(sliced, merchantAliases, accounts);
+    const proj = computeCashProjection(cash, D, 3, { commitments, amountBehaviors: behaviors, forecastStreams: streams, accounts, cashBuffer: cushion, plannedSpends: [] });
+    const fc = freeCashNext30(proj, cushion, D);
+    const row = { date: D, amount: fc.state === "free" ? fc.amount : 0, cash, low: fc.balance, lowDate: fc.lowDate || fc.firstNegativeDate, cushion };
+    if (extra) { // months of cover as it stood that day (learner L41): cash plus the Emergency fund goal's holdings, against the essential monthly spend worked out from the rows up to then
+      const refinement = computeCardPaymentRefinement(commitments, behaviors, streams, accounts);
+      const ess = essentialMonthly({ commitments, amountBehaviors: behaviors, excludedKeys: refinement.excludedRecurringKeys, reroutedKeys: computeRerouteEligibleKeys(commitments), refinedAmounts: refinement.refinedDebtPaymentAmounts, closedAccountIds: new Set(accounts.filter((a) => !isOpen(a)).map((a) => a.id)), transactions: sliced, cardAccountIds: new Set(accounts.filter((a) => a.type === "creditCard").map((a) => a.id)) });
+      const emergency = emergencyFromGoals(extra.goals, buildHoldingsIndex(accounts, (extra.holdingSnapshots || []).filter((x) => x.asOfDate <= D))).total;
+      const cv = monthsOfCover({ cash, emergency, monthly: ess.monthly });
+      row.essentialMonthly = ess.monthly; row.coverMonths = cv ? cv.months : null;
+    }
+    out.push(row);
+  });
+  return out;
+}
+
+/** The working behind free cash as plain lines (Home card evidence). w: freeCashWorking() output or null. */
+function workingLines(w) {
+  if (!w) return [];
+  const inr0 = (n) => "\u20B9" + Math.round(Math.abs(n)).toLocaleString("en-IN"), d0 = (a) => a.map((x) => x.slice(5)).join(", ");
+  const out = ["Working for the next 30 days (" + w.start + " to " + w.end + "): cash today " + inr0(w.startBalance)];
+  w.outflows.forEach((x) => out.push("\u2212 " + inr0(x.amount) + "  " + x.name + " (" + d0(x.dates) + ")" + (x.pending ? "  [included, not yet confirmed as repeating]" : "")));
+  if (w.allowance) out.push("\u2212 " + inr0(w.allowance) + "  everyday spending the forecast expects");
+  if (w.planned) out.push((w.planned < 0 ? "\u2212 " : "+ ") + inr0(w.planned) + "  planned spends");
+  w.inflows.forEach((x) => out.push("+ " + inr0(x.amount) + "  " + x.name + " (" + d0(x.dates) + ")"));
+  out.push("= cash at the end of the window " + inr0(w.endBalance));
+  return out;
+}
+
+/** The group E findings (learners L40 to L45) from the person's own history. Complete months only (the month in progress is left out). Returns an array of findings. */
+function computeThreats({ transactions, todayStr, idleSeries, holdingSnapshots, commitments }) {
+  const todayKey = todayStr.slice(0, 7), byM = {};
+  transactions.forEach((t) => { const k = t.date.slice(0, 7); if (k >= todayKey) return; const m = byM[k] || (byM[k] = { month: k, income: 0, variable: 0, groups: {} }); if (t.category === "Income" && t.direction === "credit") m.income += t.amount; if (t.category === "Expense" && t.frequencyClass !== "Recurring") { const v = t.direction === "credit" ? -t.amount : t.amount; m.variable += v; const g = t.subCategory2 || t.subCategory || "Other"; m.groups[g] = (m.groups[g] || 0) + v; } });
+  const months = Object.keys(byM).sort().map((k) => byM[k]);
+  const snapMonths = [...new Set(holdingSnapshots.map((x) => x.asOfDate.slice(0, 7)))].sort().filter((k) => k < todayKey).slice(-12).map((k) => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).toISOString().slice(0, 10));
+  return [
+    findSpendingAboveBaseline({ months }),
+    findCoverFalling({ series: (idleSeries || []).filter((x) => x.coverMonths !== null && x.coverMonths !== undefined).map((x) => ({ date: x.date, months: x.coverMonths })) }),
+    findConcentrationRising({ series: topShareSeries(holdingSnapshots, snapMonths) }),
+    findCommitmentChanges({ commitments, transactions, today: todayStr }).finding,
+    findStepUps({ commitments, transactions }),
+  ].filter(Boolean);
+}
+
+/** Adds the loan interest (debt schedules) to each month's expense, for the savings rate. byMonth: {mk:{expense}}; loanInterest: {mk: amount}. */
+function addLoanInterest(byMonth, loanInterest) {
+  if (!loanInterest) return;
+  Object.keys(byMonth).forEach((mk) => { if (loanInterest[mk]) byMonth[mk].expense += loanInterest[mk]; });
+}
+
+function buildSavingsRateBundle(transactions, loanInterest) {
   const byMonth = {};
   transactions.forEach((t) => {
     const mk = t.date.slice(0, 7);
@@ -3157,6 +3911,7 @@ function buildSavingsRateBundle(transactions) {
     if (t.category === "Income" && t.direction === "credit") byMonth[mk].income += t.amount;
     if (t.category === "Expense") byMonth[mk].expense += (t.direction === "credit" ? -t.amount : t.amount);
   });
+  addLoanInterest(byMonth, loanInterest);
   const months = Object.keys(byMonth).filter((mk) => byMonth[mk].income > 0 || byMonth[mk].expense > 0).sort();
   if (months.length === 0) return { hasData: false };
   const curMk = months[months.length - 1];
@@ -3176,7 +3931,7 @@ function buildSavingsRateBundle(transactions) {
  *  my cash flow changed?". Same components as the Cash Flow equation itself: income,
  *  expense, savings, and net investment activity (added minus redeemed, netted the
  *  same way the Cash Flow screen's Investment figure is). */
-function buildCashFlowChangeBundle(transactions) {
+function buildCashFlowChangeBundle(transactions, loanInterest) {
   const byMonth = {};
   transactions.forEach((t) => {
     const mk = t.date.slice(0, 7);
@@ -3185,6 +3940,7 @@ function buildCashFlowChangeBundle(transactions) {
     if (t.category === "Expense") byMonth[mk].expense += (t.direction === "credit" ? -t.amount : t.amount);
     if (t.category === "Investment") { if (t.direction === "debit") byMonth[mk].investedOut += t.amount; else byMonth[mk].investedIn += t.amount; }
   });
+  addLoanInterest(byMonth, loanInterest);
   const months = Object.keys(byMonth).filter((mk) => byMonth[mk].income > 0 || byMonth[mk].expense > 0).sort();
   if (months.length === 0) return { hasData: false };
   const curMk = months[months.length - 1];
@@ -3204,7 +3960,7 @@ function buildCashFlowChangeBundle(transactions) {
  *  than a single point of comparison). Category-level breakdown and merchant-spike
  *  detection reuse the exact same logic as the deterministic Insights engine on the
  *  Cash Flow screen, so this narrative can cover the same ground for comparison. */
-function buildMonthlySummaryBundle(transactions, merchantAliases) {
+function buildMonthlySummaryBundle(transactions, merchantAliases, loanInterest) {
   const byMonth = {};
   transactions.forEach((t) => {
     const mk = t.date.slice(0, 7);
@@ -3215,12 +3971,13 @@ function buildMonthlySummaryBundle(transactions, merchantAliases) {
     if (t.category === "Expense") {
       const signed = t.direction === "credit" ? -t.amount : t.amount;
       m.expense += signed;
-      const bucket = pillClass(t.category, t.subCategory, t.frequencyClass);
+      const bucket = pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t));
       m.buckets[bucket] = (m.buckets[bucket] || 0) + signed;
       const merchant = resolveMerchant(t.merchant || t.description, merchantAliases) || "—";
       m.merchants[merchant] = (m.merchants[merchant] || 0) + signed;
     }
   });
+  addLoanInterest(byMonth, loanInterest);
   const months = Object.keys(byMonth).filter((mk) => byMonth[mk].income > 0 || byMonth[mk].expense > 0).sort();
   if (months.length === 0) return { hasData: false };
   const curMk = months[months.length - 1];
@@ -3234,9 +3991,10 @@ function buildMonthlySummaryBundle(transactions, merchantAliases) {
   const avgExpense = avgOf((m) => m.expense);
   const rate = (income, expense) => (income > 0 ? Math.round(((income - expense) / income) * 1000) / 10 : null);
 
-  const bucketKeys = ["Expense-Fixed", "Expense-Variable-Household", "Expense-Variable-Personal"];
+  // V5.3e step 5d (backlog 593): the expense lines (Necessary / Lifestyle / Not set, then Recurring / Irregular / One-Time); a line with nothing in it is left out.
+  const bucketKeys = EXPENSE_LINE_KEYS.filter((key) => (cur.buckets[key] || 0) !== 0 || (prev && (prev.buckets[key] || 0) !== 0) || trailingKeys.some((mk) => (byMonth[mk].buckets[key] || 0) !== 0));
   const categoryComparison = bucketKeys.map((key) => ({
-    bucket: key,
+    bucket: expenseLineLabel(key),
     current: Math.round((cur.buckets[key] || 0) * 100) / 100,
     previous: prev ? Math.round((prev.buckets[key] || 0) * 100) / 100 : null,
     trailingAverage: trailingKeys.length > 0 ? Math.round((trailingKeys.reduce((s, mk) => s + (byMonth[mk].buckets[key] || 0), 0) / trailingKeys.length) * 100) / 100 : null,
@@ -3265,14 +4023,17 @@ function buildMonthlySummaryBundle(transactions, merchantAliases) {
   };
 }
 
-/** Biggest recurring discretionary spend, all-time — the bundle behind "What are my
- *  biggest financial leaks?". Deliberately excludes Fixed expenses (rent, EMI,
- *  insurance): those are committed costs, not the kind of "leak" this question is
- *  really asking about — only Variable (Household + Personal) spend is considered. */
+/** Biggest Flexible spend by merchant, all-time — the bundle behind "What are my
+ *  biggest financial leaks?". Counts Expense rows whose Control is Flexible (decided 24 Nov, backlog 594):
+ *  Committed spend (rent, EMI, insurance: Necessary and Recurring) is not the kind of "leak" this question is
+ *  really asking about, and One-Time spend has no Control. Control is read the way the rest of the app reads it
+ *  (`controlOf` from the row's How often and its effective necessity; a stored control is used only while the
+ *  necessity is unknown). Before, this filtered on the old sub category value "Variable", which current rows no
+ *  longer carry, so it returned nothing. */
 function buildFinancialLeaksBundle(transactions, merchantAliases) {
   const byMerchant = {};
   transactions.forEach((t) => {
-    if (t.category !== "Expense" || t.subCategory !== "Variable") return;
+    if (t.category !== "Expense" || controlOf(t.category, t.frequencyClass, effectiveNecessityOf(t), t.control) !== "Flexible") return;
     const m = resolveMerchant(t.merchant || t.description, merchantAliases) || "—";
     const signed = t.direction === "credit" ? -t.amount : t.amount;
     if (!byMerchant[m]) byMerchant[m] = { total: 0, count: 0 };
@@ -3289,7 +4050,7 @@ function buildFinancialLeaksBundle(transactions, merchantAliases) {
 /** A specific category's recent trend and top merchants — the bundle behind
  *  "Where is my money going in [category]?". */
 function buildCategoryBundle(categoryKey, transactions, merchantAliases) {
-  const relevant = transactions.filter((t) => t.category === "Expense" && pillClass(t.category, t.subCategory, t.frequencyClass) === categoryKey);
+  const relevant = transactions.filter((t) => t.category === "Expense" && pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t)) === categoryKey);
   if (relevant.length === 0) return { hasData: false, categoryKey };
   const byMonth = {};
   const byMerchant = {};
@@ -3374,12 +4135,12 @@ function buildAffordabilityBundle(amount, transactions, accounts, holdingSnapsho
 
 /** A specific goal's real tracking data — the bundle behind "How is [goal] tracking?".
  *  Reuses the exact same functions the Goals screen itself uses for this goal. */
-function buildGoalBundle(goalId, goals, accounts, holdingSnapshots) {
+function buildGoalBundle(goalId, goals, accounts, holdingSnapshots, otherInvestments = []) {
   const goal = goals.find((g) => g.id === goalId);
   if (!goal) return { hasData: false };
   const isNearTerm = (goal.yearsToGoal || 0) < 1;
   if (isNearTerm) {
-    const holdingsIndex = buildHoldingsIndex(accounts, holdingSnapshots);
+    const holdingsIndex = buildHoldingsIndex(accounts, holdingSnapshots, otherInvestments);
     const result = computeNearTermGoalTracking(goal, holdingsIndex, accounts, holdingSnapshots);
     const target = goal.type === "emergency" ? null : goal.costToday; // emergency target needs avg expense, handled by caller if needed
     return {
@@ -3395,8 +4156,8 @@ function buildGoalBundle(goalId, goals, accounts, holdingSnapshots) {
     if (snaps.length > 0) { invested += snaps[snaps.length - 1].totalInvestedValue || 0; current += snaps[snaps.length - 1].totalCurrentValue || 0; }
   });
   const todayStr = new Date().toISOString().slice(0, 10);
-  const tracking = computeGoalsTracking([goal], invested, current, todayStr);
-  const math = computeGoalMath(goal.costToday, goal.inflationRate, goal.returnRate, goal.yearsToGoal);
+  const tracking = computeAllGoalsTracking(goals, { holdingsIndex: buildHoldingsIndex(accounts, holdingSnapshots, otherInvestments), accounts, holdingSnapshots, portfolioInvested: invested, portfolioCurrent: current, todayStr });
+  const math = computeGoalMath(goal.costToday, goal.inflationRate, goal.returnRate, goal.yearsToGoal, goalMathOpts(goal));
   const r = tracking.perGoal[goal.id];
   return {
     hasData: true, name: goal.name, type: goal.type, isNearTerm: false,
@@ -3462,29 +4223,10 @@ const CFO_RESPONSE_SCHEMA = {
  *  the prompt explicitly forbids it from computing or inventing any number itself.
  *  Strict responseSchema throughout (not just a mime type), the exact fix that closed
  *  the malformed-JSON bug found in the Goals cost-estimate feature. */
-async function callPersonaAnalysis(apiKey, aiModel, persona, resolvedQuestion, dataBundle) {
-  const schema = persona === "cfo" ? CFO_RESPONSE_SCHEMA : ANALYST_RESPONSE_SCHEMA;
-  const preamble = persona === "cfo"
-    ? [
-        "You are the user's Money Coach (CFO-level insight, in plain language) — decision-support, not an autonomous decision-maker.",
-        "Base every number in your answer STRICTLY on the data provided below. Never compute, estimate, or",
-        "invent a number yourself — every figure you cite must come directly from that data.",
-        "Present trade-offs and options rather than a directive verdict. Distinguish affordability from",
-        "desirability. If the data doesn't cover something needed to fully answer, say so plainly rather",
-        "than filling the gap with an assumption.",
-      ].join("\n")
-    : [
-        "You are the user's Personal Financial Analyst — descriptive and diagnostic, not decision-oriented.",
-        "Base every number in your answer STRICTLY on the data provided below. Never compute, estimate, or",
-        "invent a number yourself — every figure you cite must come directly from that data.",
-        "Explain what the data indicates; do not recommend actions. Prefer simple language over jargon.",
-      ].join("\n");
-  const prompt = [
-    preamble, "",
-    `User's question: ${resolvedQuestion}`, "",
-    "DATA PROVIDED (the only numbers you may reference):",
-    JSON.stringify(dataBundle, null, 2),
-  ].join("\n");
+async function callPersonaAnalysis(apiKey, aiModel, persona, resolvedQuestion, dataBundle, pack, opts) {
+  const baseSchema = persona === "cfo" ? CFO_RESPONSE_SCHEMA : ANALYST_RESPONSE_SCHEMA;
+  const schema = opts && opts.needMore ? withNeedMore(baseSchema) : baseSchema;
+  const prompt = buildPersonaPrompt(persona, resolvedQuestion, dataBundle, pack, opts && opts.catalogue);
 
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent`,
@@ -3512,20 +4254,17 @@ async function callPersonaAnalysis(apiKey, aiModel, persona, resolvedQuestion, d
   }
 }
 
-/** Statement-period match against this account's upload history — the primary
- *  duplicate-import gate. Deliberately NOT based on per-transaction text matching:
- *  AI-extracted description text isn't guaranteed byte-identical between two separate
- *  calls on the same PDF, so text-based dedup would be unreliable exactly where it
- *  matters most. Checking multiple independent period signals (derived range, printed
- *  period, printed statement date) and matching on ANY shared one is more robust than
- *  relying on just the derived range alone, which is only as reliable as extraction
- *  finding the exact same set of transactions twice — a much higher bar than one
- *  printed date matching. */
-function findDuplicatePeriodUpload(account, candidate) {
-  if (!account || !account.uploadHistory) return null;
-  const candidateKeys = periodKeysFor(candidate);
-  if (candidateKeys.length === 0) return null;
-  return account.uploadHistory.find((h) => periodKeysFor(h).some((k) => candidateKeys.includes(k))) || null;
+/** A small structured call (used by the Ask router to sort a question). Returns the parsed JSON object. */
+async function callJsonModel(apiKey, aiModel, prompt, schema) {
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${aiModel}:generateContent`, {
+    method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 400, responseMimeType: "application/json", responseSchema: schema } }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || `Request failed (HTTP ${response.status}).`);
+  const part = (data.candidates?.[0]?.content?.parts || []).find((p) => typeof p.text === "string" && !p.thought);
+  if (!part) throw new Error("No usable response from the model.");
+  return JSON.parse(part.text.replace(/```json|```/g, "").trim());
 }
 
 /** Normalizes an institution name for comparison — strips common corporate suffixes and
@@ -3638,18 +4377,18 @@ const MERCHANT_LIBRARY = [
   // (77 entries removed as pure duplication, verified: same category/sub/group, not
   // just the same merchant name), but these 9 have at least one pattern - a shorter
   // spelling, an alternate legal-entity name - that the new set does not include.
-  { patterns: ["SPENCERS RETAIL", "SPENCER"], merchantType: "Merchant", category: "Expense", sub: "Household", group: "Grocery", groupType: "category", identityConfidence: "High", classificationConfidence: "Medium" },
-  { patterns: ["TATA POWER", "TATAPOWER DDL"], merchantType: "Merchant", category: "Expense", sub: "Household", group: "Electricity", groupType: "category", identityConfidence: "High", classificationConfidence: "Medium" },
-  { patterns: ["EXCITEL"], merchantType: "Merchant", category: "Expense", sub: "Household", group: "Broadband/Internet", groupType: "category", identityConfidence: "High", classificationConfidence: "Medium" },
-  { patterns: ["OLACABS", "OLA CABS", "ANI TECHNOLOGIES"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Transport", groupType: "category", identityConfidence: "High", classificationConfidence: "High" },
-  { patterns: ["NYKAA", "FSN E COMMERCE"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Shopping", groupType: "category", identityConfidence: "High", classificationConfidence: "High" },
-  { patterns: ["TATA MG", "MG HEALTH"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Health & Pharmacy", groupType: "category", identityConfidence: "High", classificationConfidence: "High" },
-  { patterns: ["CULTFIT", "CURE FIT", "CULT FIT"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Fitness", groupType: "category", identityConfidence: "High", classificationConfidence: "High" },
-  { patterns: ["VISTARA", "TATA SIA"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Travel", groupType: "category", identityConfidence: "High", classificationConfidence: "High" },
-  { patterns: ["BOOKING COM"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Travel", groupType: "category", identityConfidence: "High", classificationConfidence: "High" },
-  // The 171 reviewed entries from the expanded workbook (backlog #47) - see
-  // src/inference/merchantLibrary.v2.js for provenance and field meanings.
-  ...MERCHANT_LIBRARY_V2,
+  { patterns: ["SPENCERS RETAIL", "SPENCER"], merchantType: "Merchant", category: "Expense", sub: "Household", group: "Grocery", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Necessary", frequencyClass: "Irregular" },
+  { patterns: ["TATA POWER", "TATAPOWER DDL"], merchantType: "Merchant", category: "Expense", sub: "Household", group: "Electricity", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Necessary", frequencyClass: "Recurring", frequency: "Monthly" },
+  { patterns: ["EXCITEL"], merchantType: "Merchant", category: "Expense", sub: "Household", group: "Broadband/Internet", groupType: "category", identityConfidence: "High", classificationConfidence: "Medium", necessity: "Necessary", frequencyClass: "Recurring", frequency: "Monthly" },
+  { patterns: ["OLACABS", "OLA CABS", "ANI TECHNOLOGIES"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Transport", groupType: "category", identityConfidence: "High", classificationConfidence: "Medium", necessity: "Necessary", frequencyClass: "Irregular" },
+  { patterns: ["NYKAA", "FSN E COMMERCE"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Shopping", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Lifestyle", frequencyClass: "Irregular" },
+  { patterns: ["TATA MG", "MG HEALTH"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Health & Pharmacy", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Necessary", frequencyClass: "Irregular" },
+  { patterns: ["CULTFIT", "CURE FIT", "CULT FIT"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Fitness", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Lifestyle", frequencyClass: "Recurring", frequency: "Monthly" },
+  { patterns: ["VISTARA", "TATA SIA"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Travel", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Lifestyle", frequencyClass: "Irregular" },
+  { patterns: ["BOOKING COM"], merchantType: "Merchant", category: "Expense", sub: "Personal", group: "Travel", groupType: "category", identityConfidence: "High", classificationConfidence: "High", necessity: "Lifestyle", frequencyClass: "Irregular" },
+  // The reviewed entries from the library workbook, generated from its CSV (backlog #47, #339) - see
+  // src/inference/merchantLibrary.v4.js for provenance and field meanings.
+  ...MERCHANT_LIBRARY_V4,
   ...MERCHANT_LIBRARY_ADDITIONS,
 ];
 
@@ -3671,11 +4410,12 @@ const MERCHANT_LIBRARY = [
  *  from "no match at all" - but no caller of this function yet does anything with an
  *  identity-only match, so returning null for it here is the honest choice today,
  *  not a data limitation. Revisit if/when a caller is built that can use it. */
-function findLibraryEntry(rawText) {
+function findLibraryEntry(rawText, direction, includeLow) {
   const norm = normalizeForMatch(rawText);
   if (!norm) return null;
+  // direction ("debit" or "credit", optional): an entry with a sign only applies to a payment going that way (backlog 339). No direction = no sign check.
   return MERCHANT_LIBRARY.find((entry) =>
-    entry.category != null && entry.classificationConfidence !== "Low" &&
+    entry.category != null && (includeLow || entry.classificationConfidence !== "Low") && (!direction || !entry.sign || entry.sign === direction) &&
     entry.patterns.some((p) => normalizedPatternMatches(norm, normalizeForMatch(p)))
   ) || null;
 }
@@ -3754,7 +4494,9 @@ const withoutStarterRules = (rs) => (rs || []).filter((r) => r.source !== "syste
  *  appears in the (normalized) description - priority defaults to pattern length, so
  *  a more specific pattern naturally outranks a shorter, more generic one, and a
  *  user-added or learned rule can be given an explicit priority to win ties. */
-function matchRule(description, rules) {
+function matchRule(description, rules, newestWins = false, row = null) {
+  // A book with rules on the Match model (V5.3b.3) is matched by src/inference/liveMatch.js; a book without any keeps the code below, unchanged.
+  if (bookUsesMatchModel(rules)) { const d0 = normalizeForMatch(description); return pickMatchRule(rules, row || { description }, (r) => ruleTest(d0, r, description), newestWins); }
   // Normalize both sides the same way: rules learned from "remember this merchant" store a
   // space-joined pattern (e.g. "upi swiggy bangalore"), but real bank descriptions usually
   // separate those tokens with hyphens/underscores, not spaces — a plain substring test
@@ -3762,11 +4504,17 @@ function matchRule(description, rules) {
   // the description and the pattern before comparing fixes that, without needing to change
   // any already-stored rule.
   const d = normalizeForMatch(description);
-  const sorted = [...rules].sort((a, b) => b.priority - a.priority);
+  // For a NEW import (newestWins): at the same priority the rule saved or edited most recently wins; rules saved before dates were kept stay in list order after any dated one.
+  // Rows already stored never use this, so no stored categorisation moves.
+  const sorted = [...rules].sort((a, b) => compareRules(a, b, newestWins)); // src/inference/ruleOrder.js: typed, then taught by the person, then learned automatically, then the rule's number, then newest
   return sorted.find((r) => ruleTest(d, r, description)) || null;
 }
-/** One rule against one line: a remark rule reads only the remark's words (#166); every other rule is the pattern against the whole normalised line. */
-function ruleTest(normalizedText, rule, rawDescription) {
+/** For rows that named a rule that is going: which of the rules that remain now applies to the row, if any (backlog 431). */
+const pickRuleFrom = (rules) => (t) => { const r = t.description ? matchRule(t.description, rules, false, t) : null; return r ? r.id : null; };
+/** One rule against one line: a rule on the Match model is read by its own match (V5.3b.4: the Rules tab counts and conflicts use the same reading as the live matcher);
+ *  a remark rule reads only the remark's words (#166); every other rule is the pattern against the whole normalised line. */
+function ruleTest(normalizedText, rule, rawDescription, row = null) {
+  if (usesMatchModel(rule)) return matchHits(ruleAsMatch(rule), lineOf(row || { description: rawDescription })) && (!isLibraryRule(rule) || directionOk(rule, row));
   return rule.scope === "remark" ? remarkRuleHits(rule, rawDescription) : normalizedPatternMatches(normalizedText, normalizeForMatch(rule.pattern));
 }
 
@@ -3821,20 +4569,40 @@ function transferStatus(txn, allTransactions, accounts) {
   return candidates.length > 0 ? { status: "suggested", candidate: candidates[0] } : { status: "pending", candidate: null };
 }
 
+/* V5.3e step 5d (backlog 593): an Expense row's line is its necessity (Necessary / Lifestyle, or Not set while it has none)
+ * and then how often it happens (Recurring / Irregular / One-Time). Worked out each time from the row, never stored.
+ * Control is not a group here: it follows from the two (Necessary + Recurring = Committed, other Recurring / Irregular = Flexible, One-Time none). */
+const EXPENSE_GROUP_KEYS = ["Necessary", "Lifestyle", "NotSet"];
+const EXPENSE_GROUP_LABEL = { Necessary: "Necessary", Lifestyle: "Lifestyle", NotSet: "Not set" };
+const EXPENSE_PATTERN_KEYS = ["Recurring", "Irregular", "OneTime"];
+const EXPENSE_PATTERN_LABEL = { Recurring: "Recurring", Irregular: "Irregular", OneTime: "One-Time" };
+const EXPENSE_LINE_KEYS = EXPENSE_GROUP_KEYS.flatMap((g) => EXPENSE_PATTERN_KEYS.map((p) => `Expense-${g}-${p}`));
+function expenseLineKey(frequencyClass, necessity) {
+  const g = necessity === "Necessary" || necessity === "Lifestyle" ? necessity : "NotSet";
+  const p = frequencyClass === "Recurring" ? "Recurring" : frequencyClass === "One-Time" ? "OneTime" : "Irregular";
+  return `Expense-${g}-${p}`;
+}
+function expenseLineLabel(key) {
+  const m = /^Expense-(Necessary|Lifestyle|NotSet)-(Recurring|Irregular|OneTime)$/.exec(key || "");
+  return m ? `${EXPENSE_GROUP_LABEL[m[1]]} · ${EXPENSE_PATTERN_LABEL[m[2]]}` : key;
+}
+/** What a month's buckets add up to for one of Necessary / Lifestyle / NotSet, all three ways of happening together. */
+function expenseGroupTotal(buckets, g) {
+  return EXPENSE_PATTERN_KEYS.reduce((sum, p) => sum + ((buckets || {})[`Expense-${g}-${p}`] || 0), 0);
+}
+/** The part of a line key that says Necessary / Lifestyle / NotSet. */
+function expenseLineGroup(key) {
+  const m = /^Expense-(Necessary|Lifestyle|NotSet)-/.exec(key || "");
+  return m ? m[1] : null;
+}
 /** Resolves a transaction's category/subCategory/frequencyClass into a key for
- *  looking up its display color/label in PALETTE - Expense gets its Fixed/
- *  Variable-Household/Variable-Personal split (subCategory carries Household/
- *  Personal directly now), Income gets a per-subcategory color if one's defined
+ *  looking up its display color/label in PALETTE - Expense gets its line (necessity, then
+ *  Recurring / Irregular / One-Time), Income gets a per-subcategory color if one's defined
  *  (falling back to the plain "Income" color otherwise), everything else uses its
  *  bare category name directly. */
-function pillClass(category, subCategory, frequencyClass) {
+function pillClass(category, subCategory, frequencyClass, necessity) {
   if (!category) return "Uncategorized";
-  if (category === "Expense") {
-    if (frequencyClass === "Recurring") return "Expense-Fixed";
-    if (subCategory === "Household") return "Expense-Variable-Household";
-    if (subCategory === "Personal") return "Expense-Variable-Personal";
-    return "Expense-Fixed";
-  }
+  if (category === "Expense") return expenseLineKey(frequencyClass, necessity);
   if (category === "Income" && subCategory) {
     const key = `Income-${subCategory}`;
     return PALETTE[key] ? key : "Income";
@@ -3861,8 +4629,10 @@ async function loadState(key, fallback) {
 async function saveState(key, value) {
   try {
     await storage.set(key, JSON.stringify(value));
+    return true;
   } catch {
-    /* best-effort; app still works in-memory for the session if storage is unavailable */
+    /* best-effort; app still works in-memory for the session if storage is unavailable. Returns false so the caller can say so (backlog 356: a full store used to fail silently). */
+    return false;
   }
 }
 
@@ -3929,37 +4699,202 @@ const DEMO_JOURNEY_SOURCE = { rows: rawBankRows, historyEnd: ASHA_HISTORY_END, e
   // The Payoff / stepper cash forecast for a history length: the SAME functions Home uses, on the same labelled rows (backlog #81).
   forecast: (h, feeAns, insAns) => {
     const eng = { matchRule, seedRules, findLibraryEntry, normalizeMerchant };
-    const sliced = sliceDemoJourney(generateDemoData(), h, { feeAns, insAns }, (rows, o) => labelStatementFull(rows, eng, [], o));
+    const sliced = sliceDemoJourney(generateDemoData(), h, { feeAns, insAns }, (rows, o) => labelStatementFull(rows, eng, withPresetAnswers(rows, eng, []), o));
     const commitments = computeRecurringCommitments(sliced.transactions, sliced.accounts, seedRules(), sliced.merchantAliases);
     const forecastStreams = computeForecastStreams(sliced.transactions, sliced.accounts, commitments, sliced.merchantAliases, ASHA_HISTORY_END.slice(0, 7));
-    const amountBehaviors = computeAmountBehaviors(sliced.transactions, sliced.merchantAliases);
-    const p = computeCashProjection(186000, ASHA_HISTORY_END, 3, { commitments, amountBehaviors, forecastStreams, accounts: sliced.accounts, cashBuffer: 0 });
+    const amountBehaviors = computeAmountBehaviors(sliced.transactions, sliced.merchantAliases, sliced.accounts);
+    const p = computeCashProjection(DEMO_CASH, ASHA_HISTORY_END, 3, { commitments, amountBehaviors, forecastStreams, accounts: sliced.accounts, cashBuffer: 0 });
     return { states: p.dailyStates, low: p.projectedMinimumCash, lowDate: p.projectedMinimumCashDate };
   } };
+
+/** The value of each setting the store has not been given yet: one constant each, so an unwritten setting is the same object on every read (version 2 step V5.1e). */
+const APP_DEFAULTS = {
+  budgets: {}, cashBuffer: 0, chatThreads: [], savedPrompts: [], knowledgeStore: emptyKnowledgeStore(), freeCashSnoozeUntil: "", homeLayout: undefined, actHistory: undefined,
+  household: { me: true }, householdAnswered: false, priority: null, priorities: [], profileAt: {}, profileQA: emptyProfileStore(),
+  yearlyAnswers: {}, debtSchedules: [], otherInvestments: [], merchantLinks: emptyLinks(), matchKeys: {}, cardAnswers: [],
+};
 
 export default function BeingWealthyLedger() {
   // The welcome screen and a demo session both live in the "landing" view (backlog #70): a demo reload
   // starts the Asha journey at "Meet Asha" inside it, rather than dropping the visitor on Home (#69's
   // earlier fix) or looping them back to the welcome screen.
+  const [showAiNames, setShowAiNames] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [view, setView] = useState("landing"); // landing | cashflow | networth | investments | goals | upload | review | rules
-  const [transactions, setTransactions] = useState([]);
-  const [rules, setRules] = useState([]);
-  const [accounts, setAccounts] = useState([]);
-  const [budgets, setBudgets] = useState({}); // { "Expense-Fixed": 15000, ... }
-  const [cashBuffer, setCashBuffer] = useState(0); // Cash Flow Calendar's minimum-balance preference - a temporary home until a general settings screen exists
-  const [merchantAliases, setMerchantAliases] = useState([]); // [{ id, canonical, variants: [rawMerchantKey, ...] }]
+  // Version 2 step V5.1e (backlog 352): the app holds ONE store. Every list and setting below is read out of it, and each
+  // setter keeps its old signature and writes only what changed back into it (src/model/writeThrough.js, appStore.js).
+  // The old-format copy is still saved beside the store, so a rollback loses nothing.
+  const [store, setStoreRaw] = useState(() => normalizeBook(emptyModelStore()));
+  // Every change to the store passes through normalizeBook (data format 2): "me" exists, every account has a holder, every goal and policy has an owner.
+  // It hands back the very same store when nothing is missing, so it costs nothing on a change that needs no help.
+  const setStore = useCallback((next) => setStoreRaw((prev) => normalizeBook(typeof next === "function" ? next(prev) : next)), []);
+  const scopeOwner = SELF_ID; // whose settings the screens show: the person using the app. The profile switcher (after launch) changes this one line.
+  const lastLists = useRef({ accounts: [], snapshots: [], goals: [] }); // the previous lists, so an unchanged record stays the same object
+  const modelStorageRef = useRef(null); // the adapter the store is saved through, once opened
+  const savedStoreRef = useRef(null); // the store as last written, so only what changed is rewritten
+  const saveChainRef = useRef(Promise.resolve());
+  // V5.2: a statement is written in ONE step. The verdict is needed at once (toasts, what the screen does next), so the
+  // statement is checked against the latest store held here, and the store is then replaced with the result.
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  function commitStatement(input) {
+    const base = storeRef.current;
+    const r = importStatement(base, input);
+    if (!r.ok) return r;
+    storeRef.current = r.store;
+    setStore((st) => { if (st === base) return r.store; const again = importStatement(st, input); return again.ok ? again.store : st; });
+    return r;
+  }
+  // V5.4: a holdings snapshot is written the same way, after the seventh identity is checked.
+  function commitHoldings(input) {
+    const base = storeRef.current;
+    const r = importHoldings(base, input);
+    if (!r.ok) return r;
+    storeRef.current = r.store;
+    setStore((st) => { if (st === base) return r.store; const again = importHoldings(st, input); return again.ok ? again.store : st; });
+    return r;
+  }
+  const findDuplicate = (accountId, candidate) => findDuplicateStatement(storeRef.current, accountId, candidate);
+  // Backlog 701: the person confirmed what the reader returned from a loan account summary. The loan (new, or one of theirs) and the anchor are written
+  // together or not at all; the verdict is worked out on the latest store first, then the same step is applied to the live one.
+  function confirmLoanSummary({ fields, pick, fileName, linkDebits }) {
+    if (!pick) return { ok: false, message: "Choose which loan this page belongs to." };
+    const found = cleanFound({ loanAccountNumber: fields.loanAccountNumber });
+    const isNew = pick === "__new__";
+    if (isNew && !canCreateAccount(accounts, effectiveTier, "debt")) return { ok: false, message: `Free plan limit reached (${FREE_TIER_LIMITS.debtAccounts} Debt account) \u2014 go to Accounts to switch which one stays active, or upgrade for unlimited accounts.` };
+    if (!isNew && !canImportIntoAccount(accounts, effectiveTier, pick)) return { ok: false, message: "That loan is read-only on the Free plan \u2014 go to Accounts to switch which account stays active, or upgrade." };
+    const lender = fields.lender || "Lender";
+    const newAccount = isNew ? withIdentifiers({ id: uid("acc"), type: "debt", institution: lender, nickname: (fields.loanType ? fields.loanType.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) + " \u00B7 " : "") + lender, loanType: fields.loanType || undefined }, found) : null;
+    const accountId = isNew ? newAccount.id : pick;
+    const anchor = anchorInputFromSummary(fields, accountId);
+    if (!anchor) return { ok: false, message: "This page does not give what is needed to anchor a loan." };
+    const today = new Date().toISOString().slice(0, 10), nowMs = Date.now();
+    const step = (st) => {
+      let s0 = st;
+      if (newAccount) s0 = writeAccountSide(s0, "accounts", [...projectAccounts(s0), newAccount]);
+      else if (Object.keys(found).length) s0 = writeAccountSide(s0, "accounts", projectAccounts(s0).map((a) => (a.id === accountId ? withIdentifiers(a, found) : a)));
+      return commitLoanSummary(s0, { anchor, fileName, today, nowMs, documentId: "loansummary:" + accountId + ":" + anchor.asOfDate + ":" + nowMs });
+    };
+    const r = step(storeRef.current);
+    if (!r.ok) return { ok: false, message: "That could not be saved: " + r.problems.join("; ") };
+    storeRef.current = r.store;
+    setStore((st) => { const again = step(st); return again.ok ? again.store : st; });
+    const name = newAccount ? newAccount.nickname : ((accounts.find((a) => a.id === accountId) || {}).nickname || "the loan");
+    // 757: the bank debits the review offered (Debt Payments linked to nothing, within Rs 5 of the printed EMI) are linked to this loan when the offer was left on. Those on or after the
+    // summary's date are tied to their plan months by the automatic tie; earlier ones stay linked only (no month exists for them) and Debt Control says so quietly.
+    let linked = 0;
+    if (linkDebits) {
+      const offer = matchingUnlinkedDebits({ transactions, emi: fields.emi });
+      if (offer.count) { const ids = new Set(offer.items.map((i) => i.txnId)); linked = offer.count; setTransactions((prev) => prev.map((t) => (ids.has(t.id) && !t.linkedAccountId ? { ...t, linkedAccountId: accountId } : t))); }
+    }
+    return { ok: true, message: "Saved for " + name + ": " + (anchor.state === "printed" ? "outstanding " : "outstanding (confirmed by you) ") + "\u20B9" + new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(anchor.outstanding) + " as of " + anchor.asOfDate + "." + (r.confirmed && r.confirmed.length ? " The " + (r.confirmed.length === 1 ? "payment" : r.confirmed.length + " payments") + " you noted " + (r.confirmed.length === 1 ? "is" : "are") + " now confirmed." : "") + (r.recorded && r.recorded.length ? " " + (r.recorded.length === 1 ? "A change" : r.recorded.length + " changes") + " since your last summary " + (r.recorded.length === 1 ? "was" : "were") + " noted." : "") + (linked ? " " + linked + " bank debit" + (linked === 1 ? "" : "s") + " of about \u20B9" + new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(fields.emi) + " " + (linked === 1 ? "is" : "are") + " now linked to this loan." : "") };
+  }
+  // Backlog 697: the person confirmed a loan account statement. The document and its span are kept, the number is added where the loan holds none, and the debits it matches are tied.
+  function confirmLoanStatement({ fields, pick, fileName }) {
+    if (!pick) return { ok: false, message: "Choose which loan this statement belongs to." };
+    if (!canImportIntoAccount(accounts, effectiveTier, pick)) return { ok: false, message: "That loan is read-only on the Free plan \u2014 go to Accounts to switch which account stays active, or upgrade." };
+    const found = cleanFound({ loanAccountNumber: fields.loanAccountNumber });
+    const today = new Date().toISOString().slice(0, 10), nowMs = Date.now();
+    const rows = transactions;
+    const m = matchStatementLines({ lines: fields.lines, transactions: rows, accountId: pick });
+    const ties = statementTies({ matched: m.matched, transactions: rows, schedules: tieSchedules, accountId: pick });
+    const step = (st) => {
+      let s0 = st;
+      if (Object.keys(found).length) s0 = writeAccountSide(s0, "accounts", projectAccounts(s0).map((a) => (a.id === pick ? withIdentifiers(a, found) : a)));
+      return commitLoanStatement(s0, { accountId: pick, fields, fileName, today, nowMs, matchedCount: m.matched.length, documentId: "loanstatement:" + pick + ":" + (fields.periodTo || today) + ":" + nowMs });
+    };
+    const r = step(storeRef.current);
+    if (!r.ok) return { ok: false, message: "That could not be saved: " + r.problems.join("; ") };
+    storeRef.current = r.store;
+    setStore((st) => { const again = step(st); return again.ok ? again.store : st; });
+    if (ties.tied.length) setTransactions((prev) => applyStatementTies(prev, ties.tied));
+    const name = (accounts.find((a) => a.id === pick) || {}).nickname || "the loan";
+    const held = (accounts.find((a) => a.id === pick) || {}).identifiers;
+    return { ok: true, message: "Saved with " + name + ": " + (fields.periodFrom && fields.periodTo ? "the statement for " + loanDayWords(fields.periodFrom) + " to " + loanDayWords(fields.periodTo) + ". " : "the statement. ")
+      + (ties.tied.length ? ties.tied.length + (ties.tied.length === 1 ? " debit is" : " debits are") + " now tied to " + (ties.tied.length === 1 ? "its month" : "their months") + ". " : "No debit needed tying. ")
+      + (Object.keys(found).length && !(held && held.loanAccountNumber) ? "The loan account number is now on the loan. " : "") + "The outstanding and the plan are unchanged." };
+  }
+  const heldRecords = store.held || {}; // records the model refused, kept whole and still listed
+  const appValue = (k) => (k === "profileQA" ? profileAnswersOf(store, scopeOwner, APP_DEFAULTS[k]) : OWNER_KEYS.includes(k) ? ownerValue(store.app ? store.app[k] : undefined, scopeOwner, APP_DEFAULTS[k]) : store.app && store.app[k] !== undefined ? store.app[k] : APP_DEFAULTS[k]);
+  const { setTransactions, setRulesRaw, setMerchantAliases, setGoals, setAccounts, setHoldingSnapshots, setDebtSchedules, setBudgets, setCashBuffer,
+    setChatThreads, setSavedPrompts, setKnowledgeStore, setFreeCashSnoozeUntil, setHomeLayout, setActHistory, setHousehold, setHouseholdAnsweredRaw, setPriority, setPrioritiesState,
+    setProfileAt, setProfileQA, setYearlyAnswers, setOtherInvestments, setMerchantLinks, setMatchKeys, setCardAnswers } = useMemo(() => makeSetters(setStore, APP_DEFAULTS, () => SELF_ID, () => new Date().toISOString()), []);
+  const transactions = useMemo(() => projectTransactions(store), [store.events, heldRecords.transactions]);
+  const rules = useMemo(() => projectRules(store), [store.rules, heldRecords.rules]);
+  // Every change to the rules goes through here so each rule carries when it was created and last edited. Loading and restoring use setRulesRaw (no change, no new date).
+  const setRules = (v) => setRulesRaw((prev) => { const next = typeof v === "function" ? v(prev) : v; return stampRules(prev, flagEditedRules(prev, flagEditedLibraryRules(prev, next)), new Date().toISOString()); }); // a library rule the person changes is marked "edited by you" (V5.3b.5)
+  const accounts = useMemo(() => (lastLists.current.accounts = stabilizeList(lastLists.current.accounts, projectAccounts(store))), [store.accounts, store.institutions, store.documents, store.coverage, store.positions, store.policies, heldRecords.accounts]);
+  // What the ask and its review step need: the loans (to match a page to one), the latest anchor of each, and the reader's inputs.
+  const loanSummaryHost = (() => {
+    const debt = accounts.filter((a) => a.type === "debt");
+    const loans = debt.map((a) => {
+      const an = modelSelectors.loanAnchor(store, a.id); const t = (an && an.terms) || {};
+      return { id: a.id, label: a.nickname + (a.institution && a.institution !== a.nickname ? " (" + a.institution + ")" : ""), loanAccountNumber: a.identifiers && a.identifiers.loanAccountNumber, loanType: t.loanType || a.loanType, borrowers: t.borrowers, sanctionedAmount: t.sanctionedAmount };
+    });
+    const anchors = debt.map((a) => { const an = modelSelectors.loanAnchor(store, a.id); return an ? { accountId: a.id, nickname: a.nickname, asOfDate: an.asOfDate, outstanding: an.outstanding, state: an.state } : null; }).filter(Boolean);
+    // Step 7: what a revised summary says against the plan from the last one, worked out on the store as it is, shown before the page is used.
+    const driftFor = (accountId, fields) => { const input = anchorInputFromSummary(fields, accountId); return input ? driftReport(storeRef.current, accountId, input) : null; };
+    // 757: bank debits classified as Debt Payments, linked to no account, that match the EMI printed on the page: offered in the review step, linked only if the person leaves the offer on.
+    const linkOfferFor = (fields) => { const o = matchingUnlinkedDebits({ transactions, emi: fields && fields.emi }); return o.count ? o : null; };
+    return { loans, anchors, loadKey: () => loadState("geminiApiKey", ""), loadImages: loadLoanSummaryImages, aiModel: "gemini-3.6-flash", onConfirm: confirmLoanSummary, driftFor, linkOfferFor };
+  })();
+  // The optional loan account statement (backlog 697): what it says against the person's bank debits is shown before anything is saved; confirming keeps it with the loan
+  // (document, span as coverage, number and borrowers), and ties the debits it matches to their months. It changes no outstanding and no plan.
+  const loanStatementHost = (() => {
+    const debt = accounts.filter((a) => a.type === "debt");
+    const loans = debt.map((a) => {
+      const an = modelSelectors.loanAnchor(store, a.id); const t = (an && an.terms) || {}; const st = loanStatementsOf(store, a.id)[0];
+      return { id: a.id, label: a.nickname + (a.institution && a.institution !== a.nickname ? " (" + a.institution + ")" : ""), loanAccountNumber: a.identifiers && a.identifiers.loanAccountNumber, loanType: t.loanType || a.loanType, borrowers: t.borrowers && t.borrowers.length ? t.borrowers : st && st.borrowers, sanctionedAmount: t.sanctionedAmount };
+    });
+    const evidenceFor = (accountId, fields) => {
+      const l = loans.find((x) => x.id === accountId);
+      return statementEvidence({ fields, transactions, schedules: tieSchedules, accountId, heldNumber: l && l.loanAccountNumber });
+    };
+    return { loans, loadKey: () => loadState("geminiApiKey", ""), loadImages: loadLoanSummaryImages, aiModel: "gemini-3.6-flash", onConfirm: confirmLoanStatement, evidenceFor };
+  })();
+  // Debt Control's loan lines (backlog 696, 704): per loan the latest summary and the bridges between summaries, the plan's EMIs so far, and a status for each lump-sum row.
+  const loanControl = useMemo(() => {
+    const out = { loans: {}, planEmis: {}, notes: {} };
+    const day = new Date().toISOString().slice(0, 10), thisMonth = day.slice(0, 7);
+    accounts.filter((a) => a.type === "debt").forEach((a) => {
+      const an = modelSelectors.loanAnchor(store, a.id); if (!an) return;
+      const t = an.terms || {};
+      let bridges = [];
+      try { bridges = loanBridges(store, a.id).map((b) => ({ from: b.from, to: b.to, words: driftWords(b.report), recorded: b.recorded.map(recordedWords) })); } catch (e) { bridges = []; }
+      out.loans[a.id] = { asOfDate: an.asOfDate, outstanding: an.outstanding, state: an.state, rate: t.rateAsOfSummary != null ? t.rateAsOfSummary : t.currentRate, emi: t.currentEmi, remainingMonths: t.remainingMonths, bridges };
+      const lp = modelSelectors.loanPlan(store, a.id);
+      if (lp && lp.plan && lp.plan.rows) { const m = {}; lp.plan.rows.filter((r) => r.period <= thisMonth && r.emi > 0).forEach((r) => { m[r.period] = r.emi; }); out.planEmis[a.id] = m; }
+    });
+    transactions.filter((t) => t.adjustmentId && t.linkedAccountId).forEach((t) => {
+      const adj = modelSelectors.loanAdjustmentsOf(store, t.linkedAccountId).find((x) => x.id === t.adjustmentId);
+      if (!adj) return;
+      const later = modelSelectors.loanAnchors(store, t.linkedAccountId).find((x) => x.asOfDate >= (adj.effectiveDate || adj.effectiveTo));
+      const what = adj.kind === "prepayment" ? "part-payment" : "disbursement";
+      out.notes[t.id] = adj.state === "confirmed" ? "Noted as a " + what + ", confirmed by the loan summary of " + loanDayWords(later ? later.asOfDate : "") + "."
+        : later ? "Noted as a " + what + ", but the loan summary of " + loanDayWords(later.asOfDate) + " does not match it: a difference to resolve."
+        : "Noted as " + (adj.kind === "prepayment" ? "a part-payment" : "an additional disbursement") + " and applied provisionally: the outstanding, the interest after it and net worth already include it, until a newer loan summary confirms it. You can undo it on the Debt screen.";
+    });
+    return out;
+  }, [store, accounts, transactions]);
+  const budgets = appValue("budgets"); // { "Necessary": 15000, "Lifestyle": 8000 }
+  const cashBuffer = appValue("cashBuffer"); // Cash Flow Calendar's minimum-balance preference - a temporary home until a general settings screen exists
+  const merchantAliases = useMemo(() => projectGroups(store), [store.groups, heldRecords.merchantAliases]); // [{ id, canonical, variants: [rawMerchantKey, ...] }]
+  const [auditTxnId, setAuditTxnId] = useState(null); // the one transaction the audit drawer is open on, from Review or the Debt screen (backlog 686)
   const [deckOpen, setDeckOpen] = useState(false); // the shared by-merchant review deck (backlog #79), opened from Home
+  const [libraryDeckOpen, setLibraryDeckOpen] = useState(false); // the library review cards alone (V5.3e 5b, backlog 579): after every import and from the Home note
+  const [lastImportIds, setLastImportIds] = useState([]); // the rows of the latest import: their payees' library cards come first
+  const [libraryAfterImport, setLibraryAfterImport] = useState(false); // an import is waiting to open the library cards once its rows are in and no journey is running
   // Own-statement journey (backlog #72): set right after a person's FIRST import, so the same reading -> sorted -> cards -> payoff
   // screens the demo shows run on their data. realAnswers = their review-card answers, kept so a sorted merchant stays sorted.
   const [realJourney, setRealJourney] = useState(null); // { rows, historyEnd, h, accountId } | null
-  const [realAnswers, setRealAnswers] = useState([]);
+  // Data format 3: the answers given on review cards are held in the book, per person (they used to sit under a key of their own).
+  const realAnswers = appValue("cardAnswers"), setRealAnswers = setCardAnswers;
   // Onboarding intake (backlog #107): the statement picked on the welcome flow is read in place; no upload screen.
   const [intake, setIntake] = useState(null); // { file, token }
   const [intakeStatus, setIntakeStatus] = useState(null); // the latest { stage, label, ... } from the reader
   const intakeControlRef = useRef(null);
   const firstImportRef = useRef(false);
   const intakeLogRef = useRef([]); // every status the reader reported for this file, so a fast read still shows each real step
-  useEffect(() => { (async () => { const a = await loadState("cardAnswers", []); if (Array.isArray(a) && a.length) { cardAnswersRef.current = a; setRealAnswers(a); } })(); }, []);
   // One entry per investment holding-statement import. Each is self-contained (asOfDate,
   // totals, full holdings list) — the SAME pattern as an uploadHistory batch for a bank
   // account, just for a fundamentally different kind of statement (a position snapshot,
@@ -3967,25 +4902,32 @@ export default function BeingWealthyLedger() {
   // diffing against the PREVIOUS snapshot for that same account at read time, never
   // stored — so a deleted or corrected snapshot never leaves stale derived numbers
   // behind, the same reasoning as everywhere else derived figures are computed on read.
-  const [holdingSnapshots, setHoldingSnapshots] = useState([]);
+  const holdingSnapshots = useMemo(() => (lastLists.current.snapshots = stabilizeList(lastLists.current.snapshots, projectSnapshots(store))), [store.documents, store.positions, store.holdings, store.instruments, heldRecords.holdingSnapshots]);
   // One entry per financial goal. No stored contribution ledger — a goal's tracked
   // progress (manual allocation + auto-absorbed SIP progress) is always computed live
   // from the goal's own settings plus the portfolio's current invested value, same
   // "derive at read time, store only the real inputs" philosophy as Investments.
-  const [goals, setGoals] = useState([]);
+  const goals = useMemo(() => (lastLists.current.goals = stabilizeList(lastLists.current.goals, projectGoals(store))), [store.goals, store.allocations, heldRecords.goals]);
   // One entry per imported amortization schedule (a whole loan's period-by-period
   // table, not a point-in-time snapshot like holdings — an amortization document
   // covers the full tenure in one import). Multiple schedules per account are
   // supported for restructuring: a later import's periods take priority over an
   // earlier one's for any period both cover, computed live, never merged at write time.
-  const [debtSchedules, setDebtSchedules] = useState([]);
+  const debtSchedules = appValue("debtSchedules");
   // Onboarding's own two profile answers (backlog #38) - real profile data,
   // persisted the same way everything else in this app is, not local UI
   // state. `household.me` always true - everyone is at least themselves.
-  const [household, setHousehold] = useState({ me: true });
-  const [priority, setPriority] = useState(null); // the FIRST pick (what older code reads)
-  const [priorities, setPrioritiesState] = useState([]); // up to 3, in the order picked (backlog #107)
-  const [profileAt, setProfileAt] = useState({}); // when each profile answer was given
+  const household = appValue("household");
+  const priority = appValue("priority"); // the FIRST pick (what older code reads)
+  const priorities = appValue("priorities"); // up to 3, in the order picked (backlog #107)
+  const profileAt = appValue("profileAt"); // when each profile answer was given
+  const profileQA = appValue("profileQA"); // profile questions (backlog #189): answers and pauses
+  const actHistory = appValue("actHistory"); // what the person answered or put off on Act (backlog 801); optional, undefined until the first answer
+  const homeLayout = appValue("homeLayout"); // how the person laid out Home (backlog 795); undefined = the standard layout
+  useEffect(() => { document.documentElement.style.zoom = homeLayout && homeLayout.large ? "1.15" : ""; }, [!!(homeLayout && homeLayout.large)]); // "Larger text" is one switch for the whole app
+  const freeCashSnoozeUntil = appValue("freeCashSnoozeUntil"); // "Not now" on the free-cash card rests it for a month (#206)
+  const yearlyAnswers = appValue("yearlyAnswers"); // "was the last 12 months a normal year?" per occasional stream (backlog #216)
+  const [goalSeed, setGoalSeed] = useState(null); // opens the goal wizard pre-filled (the "no retirement goal" offer)
   const setPriorities = (arr) => { const a = (arr || []).slice(0, 3); setPrioritiesState(a); setPriority(a[0] || null); setProfileAt((p) => ({ ...p, priorities: new Date().toISOString() })); };
   // Distinguishes "never answered" from "genuinely confirmed just me" - the
   // household object's own default state ({me:true}, nothing else) is
@@ -3993,11 +4935,17 @@ export default function BeingWealthyLedger() {
   // support no one else. Only set true on an actual "Continue" - a "Skip for
   // now" deliberately leaves this false, so the question can resurface later
   // (on Home, see below), matching "skip for now" rather than "skip forever."
-  const [householdAnswered, setHouseholdAnsweredRaw] = useState(false);
+  const householdAnswered = appValue("householdAnswered");
   const setHouseholdAnswered = (v) => { setHouseholdAnsweredRaw(v); if (v) setProfileAt((p) => ({ ...p, household: new Date().toISOString() })); };
   // A statement dropped on onboarding's drop zone, carried into the Upload view (backlog #70) - previously the
   // drop opened Upload but the file itself was lost. Consumed once by UploadTab, then cleared.
   const [droppedFile, setDroppedFile] = useState(null);
+  // 746: where the Upload screen was opened from and for what: { loanId, kind: "summary" | "statement" | "schedule" | null, returnTo: a view name }. It only preselects the loan and says if the file is another kind; the file is always identified.
+  const [uploadFor, setUploadFor] = useState(null);
+  function openUploadFor(opts) { setUploadFor(opts ? { returnTo: view, ...opts } : null); setView("upload"); }
+  useEffect(() => { if (view !== "upload") setUploadFor(null); }, [view]);
+  // An other-investment file read from Upload (backlog 649): its figures wait here for the Other Investments form to take them. Nothing is saved from here.
+  const [otherInvestmentDraft, setOtherInvestmentDraft] = useState(null);
   const [reviewMode, setReviewMode] = useState(null);
   const [addFor, setAddFor] = useState(null); // set while a statement is being added from a Home next step: { title, why }
   const addForRef = useRef(null);
@@ -4010,22 +4958,30 @@ export default function BeingWealthyLedger() {
   // directly by Home - Home consumes activeKnowledgeItems(), never the raw
   // detector output, per the agreed "Knowledge Store decides what we know,
   // Home decides what to show" separation.
-  const [knowledgeStore, setKnowledgeStore] = useState(emptyKnowledgeStore());
+  const knowledgeStore = appValue("knowledgeStore");
   // Unified "Other Investments" (PF, Gold, Property, etc.) — one consistent shape
   // (units, cost-per-unit, current-per-unit, invested value, current value),
   // matching the same field names and derivation approach already used for
   // market-tracked holdings. Replaces an earlier assetBalances/manualAssets split;
   // old data in that shape migrates forward once, on load, below.
-  const [otherInvestments, setOtherInvestments] = useState([]);
+  const otherInvestments = appValue("otherInvestments");
+  const matchKeys = appValue("matchKeys"); // the Match key each row is matched on, once per key: { id: { id, text, source } } (backlog 620, 624)
+  setMatchKeyBook(matchKeys); // the matcher reads a row's saved key (step 2); set during render so every effect and child below sees the current record
+  const merchantLinks = appValue("merchantLinks"); // Level 1 merchant groups: names that are one merchant or person, and the answers to "same merchant?" (V5.3c)
   // Analyst/CFO conversations — one array, tagged by persona, since the shape is
   // identical. A saved prompt is a TEMPLATE with placeholder tokens (e.g. "[category]")
   // inserted from a fixed, small set — never free text referencing arbitrary data —
   // so a custom prompt is exactly as safe to run as a built-in one: the deterministic
   // layer dispatches on which placeholder TYPES appear, not on the prompt's wording.
-  const [chatThreads, setChatThreads] = useState([]);
-  const [savedPrompts, setSavedPrompts] = useState([]);
+  const chatThreads = appValue("chatThreads");
+  // A question sent to the Ask screen from Home (the bar, a chip or a Why? link): { q, id }. hasAiKey: a Gemini key is saved.
+  const [askSeed, setAskSeed] = useState(null);
+  const [hasAiKey, setHasAiKey] = useState(false);
+  useEffect(() => { let on = true; (async () => { const k = await loadState("geminiApiKey", ""); if (on) setHasAiKey(!!k); })(); return () => { on = false; }; }, [view]);
+  const savedPrompts = appValue("savedPrompts");
   const [ready, setReady] = useState(false);
   const [toast, setToast] = useState("");
+  const [saveFailed, setSaveFailed] = useState(false); // the last save of the main data did not go through (browser storage full or blocked): the person is told and offered a backup (backlog 356)
   const [tutorialActive, setTutorialActive] = useState(false);
   const [tutorialStep, setTutorialStep] = useState(0);
   const [hasSeenTutorial, setHasSeenTutorial] = useState(true); // true until proven otherwise, to avoid a flash of the tour before load completes
@@ -4100,33 +5056,71 @@ export default function BeingWealthyLedger() {
       // giving later, real schema changes something to check against.
       const priorSchemaVersion = await loadState("schemaVersion", 0);
       const combined = await loadState("appData", null);
-      if (combined) {
+      // Version 2 step V5.1e: the store is read first. It is trusted only when the old-format copy beside it
+      // carries the same stamp (both were written by the same save); a copy written by something else, an older
+      // version after a rollback, or a seeded file, differs, and then that copy is read as it always was.
+      let model = null;
+      try { model = await openBrowserStorage(isDemoActive() ? { dbName: "being-wealthy-demo-model", prefix: "being-wealthy-demo:model:" } : {}); } catch { model = null; }
+      modelStorageRef.current = model && model.durable ? model.adapter : null;
+      if (modelStorageRef.current) setSafetyInfo(await readSafetyInfo(modelStorageRef.current)); // is a copy kept from an earlier update, restore or going back (backlog 759)
+      let usedStore = false;
+      if (modelStorageRef.current && (await hasSavedStore(modelStorageRef.current))) {
+        const stamp = await loadState("storeStamp", null);
+        if (!combined || (stamp && combined.storeStamp === stamp && stampOfBlob(combined) === stamp)) {
+          const saved = await readSavedStore(modelStorageRef.current);
+          if (saved) {
+            // Backlog 759: the saved book says which data format it was written in. One from a newer version of the app is not opened and nothing is saved over it;
+            // one in an older format is kept as it is (the one safety copy), then brought up to date in memory and saved in the new format by the usual save.
+            const opened = openSavedStore(saved);
+            if (opened.status === "newer" || opened.status === "unreadable") { setBlockedStore({ from: opened.from, to: opened.to, reason: opened.reason, newer: opened.status === "newer" }); return; }
+            if (opened.status === "migrated") {
+              const at = Date.now();
+              const kept = await keepSafetyCopy(modelStorageRef.current, withCardAnswers(saved, await loadState("cardAnswers", [])), "update", at);
+              if (kept) setSafetyInfo({ why: "update", at, schemaVersion: saved.schemaVersion });
+              setDataNotice({ kind: "updated", at, from: opened.from, to: opened.to, kept });
+            }
+            setStore(removeImpossibleLinks(linkRulesToGroups(opened.store))); savedStoreRef.current = saved; usedStore = true; // rules saved before they carried their group's id get it here (backlog 365); a linked account on a row that cannot have one is taken off here (backlog 483)
+          }
+        }
+      }
+      const L = {}; // the lists the old-format copy holds, gathered so the store is built in one step
+      if (usedStore) {
+        // nothing more to read: the store is the data
+      } else if (combined) {
         // Taxonomy migration runs here, transparently, on every load - migrateOne is a
         // no-op for anything already migrated or created fresh, so this costs nothing
         // once a person's data has passed through it once.
         // Merchant identity is now the payee: rename what is stored under the older key, once, rows and groups together.
         let loadedTxns = combined.transactions || [], loadedAliases = combined.merchantAliases || [];
         if (!(await loadState("identityV2", false))) { const mig = migrateIdentity(loadedTxns, loadedAliases); loadedTxns = mig.transactions; loadedAliases = mig.aliases; saveState("identityV2", true); }
-        setTransactions(loadedTxns.map(migrateOne).map(refreshMerchantKey).map(backfillMissingFrequency));
-        setRules(withoutStarterRules(combined.rules).map(migrateOne));
-        setBudgets(combined.budgets || {});
-        setCashBuffer(combined.cashBuffer || 0);
-        setMerchantAliases(loadedAliases);
-        setHoldingSnapshots(combined.holdingSnapshots || []);
-        setGoals(combined.goals || []);
-        setDebtSchedules(combined.debtSchedules || []);
-        setChatThreads(combined.chatThreads || []);
-        setSavedPrompts(combined.savedPrompts || []);
-        setKnowledgeStore(combined.knowledgeStore || emptyKnowledgeStore());
-        setHousehold(combined.household || { me: true });
-        setPriority(combined.priority || null);
-        setPrioritiesState(Array.isArray(combined.priorities) ? combined.priorities : combined.priority ? [combined.priority] : []);
-        setProfileAt(combined.profileAt || {});
-        setHouseholdAnsweredRaw(combined.householdAnswered || false);
+        L.transactions = loadedTxns.map(migrateOne).map(refreshMerchantKey).map(backfillMissingFrequency);
+        L.rules = withoutStarterRules(combined.rules).map(migrateOne);
+        L.budgets = retireOldBudgetKeys(combined.budgets);
+        L.cashBuffer = combined.cashBuffer || 0;
+        L.merchantAliases = loadedAliases;
+        L.holdingSnapshots = combined.holdingSnapshots || [];
+        L.goals = combined.goals || [];
+        L.debtSchedules = combined.debtSchedules || [];
+        L.chatThreads = combined.chatThreads || [];
+        L.savedPrompts = combined.savedPrompts || [];
+        L.knowledgeStore = combined.knowledgeStore || emptyKnowledgeStore();
+        L.household = combined.household || { me: true };
+        L.priority = combined.priority || null;
+        L.priorities = Array.isArray(combined.priorities) ? combined.priorities : combined.priority ? [combined.priority] : [];
+        L.profileAt = combined.profileAt || {};
+        L.profileQA = combined.profileQA && combined.profileQA.answers ? combined.profileQA : emptyProfileStore();
+        L.yearlyAnswers = combined.yearlyAnswers || {};
+        L.merchantLinks = normalizeLinks(combined.merchantLinks);
+        L.matchKeys = normalizeMatchKeys(combined.matchKeys);
+        L.freeCashSnoozeUntil = combined.freeCashSnoozeUntil || "";
+        if (combined.homeLayout) L.homeLayout = combined.homeLayout;
+        if (combined.actHistory) L.actHistory = combined.actHistory;
+        if (Array.isArray(combined.cardAnswers)) L.cardAnswers = combined.cardAnswers;
+        L.householdAnswered = combined.householdAnswered || false;
         if (combined.otherInvestments) {
           // Already migrated in a prior session — load as-is.
-          setAccounts(combined.accounts || []);
-          setOtherInvestments(combined.otherInvestments);
+          L.accounts = combined.accounts || [];
+          L.otherInvestments = combined.otherInvestments;
         } else {
           // First load since Statement-based/Manual unified into Other Investments —
           // migrate the old split forward once, verified against a mixed scenario
@@ -4134,8 +5128,8 @@ export default function BeingWealthyLedger() {
           const { migratedAccounts, migratedEntries } = migrateToOtherInvestments(
             combined.accounts || [], combined.assetBalances || [], combined.manualAssets || []
           );
-          setAccounts(migratedAccounts);
-          setOtherInvestments(migratedEntries);
+          L.accounts = migratedAccounts;
+          L.otherInvestments = migratedEntries;
         }
       } else {
         const [t, r, a, b, ma] = await Promise.all([
@@ -4146,17 +5140,16 @@ export default function BeingWealthyLedger() {
           loadState("merchantAliases", []),
         ]);
         const legacyMig = migrateIdentity(t, ma || []); saveState("identityV2", true);
-        setTransactions(legacyMig.transactions.map(migrateOne).map(refreshMerchantKey).map(backfillMissingFrequency));
-        setRules(withoutStarterRules(r).map(migrateOne));
-        setAccounts(a);
-        setBudgets(b || {});
-        setMerchantAliases(legacyMig.aliases);
-        setHoldingSnapshots([]);
-        setGoals([]);
-        setDebtSchedules([]);
-        setOtherInvestments([]);
-        setChatThreads([]);
-        setSavedPrompts([]);
+        L.transactions = legacyMig.transactions.map(migrateOne).map(refreshMerchantKey).map(backfillMissingFrequency);
+        L.rules = withoutStarterRules(r).map(migrateOne);
+        L.accounts = a;
+        L.budgets = retireOldBudgetKeys(b);
+        L.merchantAliases = legacyMig.aliases;
+      }
+      if (!usedStore) {
+        const built = storeFromLists(L);
+        if (built.report.problems.length) console.warn("Some saved records were set aside whole because the model would not take them:", built.report.problems.slice(0, 10));
+        setStore(built.store);
       }
       // See the comment above priorSchemaVersion's read, further up this effect: this
       // records that a load has completed at CURRENT_SCHEMA_VERSION. priorSchemaVersion
@@ -4164,6 +5157,8 @@ export default function BeingWealthyLedger() {
       // but is already threaded through so the first real migration only has to add an
       // `if (priorSchemaVersion < N)` check here, not build this plumbing from scratch.
       if (priorSchemaVersion < CURRENT_SCHEMA_VERSION) saveState("schemaVersion", CURRENT_SCHEMA_VERSION);
+      // Data format 3: a book with no card answers yet takes the ones saved under their own key, once (a book that has any keeps its own).
+      { const legacyAnswers = await loadState("cardAnswers", []); if (Array.isArray(legacyAnswers) && legacyAnswers.length) setCardAnswers((cur) => (Array.isArray(cur) && cur.length ? cur : legacyAnswers)); }
       setHasSeenTutorial(await loadState("hasSeenTutorial", false));
       const storedLicenseKey = await loadState("licenseKey", null);
       if (storedLicenseKey) {
@@ -4190,12 +5185,66 @@ export default function BeingWealthyLedger() {
 
   // Rows already imported follow the rule book (backlog #124): after a rule is saved or edited, after an import, and once at load, every row the
   // person has not edited by hand takes what the best-matching rule of theirs says.
+  // First, once at load: rows an earlier version left naming a rule that no longer exists (backlog 431) stop naming it, because a row that still names one
+  // would be relabelled, or have its label cleared, by Re-apply. A row nothing else applies to keeps its label. (Done here, not in a second effect, so the two do not overwrite each other.)
+  const danglingHealedRef = useRef(false);
   useEffect(() => {
     if (!ready || isDemoActive()) return;
-    const healed = healTransactions(transactions, rules, matchRule);
+    let base = transactions, cleaned = 0;
+    if (!danglingHealedRef.current) { danglingHealedRef.current = true; const h = healDanglingRuleIds(transactions, rules, pickRuleFrom(rules)); base = h.transactions; cleaned = h.changed; }
+    const healed = healTransactions(base, rules, matchRule);
+    if (healed.changed === 0 && healed.linked > 0) setTransactions(healed.transactions); // rows that only name the library rule filing them: linked silently (V5.3b.5)
+    else if (healed.changed === 0 && cleaned > 0) setTransactions(base);
     if (healed.changed > 0) { setTransactions(healed.transactions); showToast("Updated " + healed.changed + " transaction" + (healed.changed === 1 ? "" : "s") + " to match your rules."); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, rules, transactions.length]);
+
+  // A row that prints a dividend tag (FNL 2025 2026, INT DIV 26 27 ...) shows it as a readable remark, once at load and after an import (V5.3b.4a, backlog 493).
+  // Functional, so it lands on top of the tidy-up above. It writes only `parts.remark`; nothing that matches or groups a row reads anything different.
+  useEffect(() => {
+    if (!ready || isDemoActive()) return;
+    setTransactions((prev) => withDividendRemarks(prev).transactions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, transactions.length]);
+
+  // Rows whose name is in a merchant group carry the group's id (the recurring pile key reads it); a name that leaves a group loses it (V5.3c).
+  useEffect(() => {
+    if (!ready || isDemoActive()) return;
+    setTransactions((prev) => healMerchantGroupLinks(prev, merchantLinks).transactions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, merchantLinks, transactions.length]);
+
+  // A fund the person said is the same one (backlog 632, V5.4a): a later statement that prints the new name takes the old key silently, goals follow. Writes only when a line changes.
+  useEffect(() => {
+    if (!ready || isDemoActive()) return;
+    const r = applyFundLinks(holdingSnapshots, goals, merchantLinks);
+    if (!r.changed) return;
+    if (r.snapshots !== holdingSnapshots) setHoldingSnapshots(r.snapshots);
+    if (r.goals !== goals) setGoals(r.goals);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, holdingSnapshots, merchantLinks]);
+
+  // Every row carries its Match key (RULE_MATCH_MODEL.md 26.2, backlog 620 step 1): written once, on open and after an import, for any row without one.
+  // It writes only `matchKeyId` and the key's record; nothing that matches, files or groups a row reads either yet, so no label can change.
+  useEffect(() => {
+    if (!ready || isDemoActive()) return;
+    const r = withMatchKeys(transactions, matchKeys);
+    if (!r.changed) return;
+    setMatchKeys(r.matchKeys);
+    setTransactions((prev) => withMatchKeys(prev, r.matchKeys).transactions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, transactions]);
+
+  // A library update (backlog 620 step 5, 622): a library rule is the person's once it is made, so it is no longer rewritten. Once per open, a rule whose entry the library
+  // did not change takes the new version silently; one the library now files differently is offered as a card (answered below). Unstamped (setRulesRaw): not the person editing a rule.
+  const libraryRefreshedRef = useRef(false);
+  useEffect(() => {
+    if (!ready || isDemoActive() || libraryRefreshedRef.current) return;
+    libraryRefreshedRef.current = true;
+    const next = quietBump(rules, MERCHANT_LIBRARY, LIBRARY_VERSION);
+    if (next !== rules) setRulesRaw(() => next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
 
   // A rule that names a group puts the merchants it matches into that group (the group is remembered on the rule; Merchant groups is where it is read).
   useEffect(() => {
@@ -4323,7 +5372,21 @@ export default function BeingWealthyLedger() {
     if (!ready) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      saveState("appData", { transactions, rules, accounts, budgets, cashBuffer, merchantAliases, holdingSnapshots, goals, debtSchedules, otherInvestments, chatThreads, savedPrompts, knowledgeStore, household, priority, priorities, profileAt, householdAnswered });
+      // Version 2 step V5.1e: the store is saved through the storage layer (only the collections that changed), and the
+      // old-format copy is written beside it with a stamp saying the two belong together. The saves run one after
+      // another, so an older save can never land after a newer one. Either failing is reported, as a failed save always was.
+      const blob = { transactions, rules, accounts, budgets, cashBuffer, merchantAliases, merchantLinks, matchKeys, holdingSnapshots, goals, debtSchedules, otherInvestments, chatThreads, savedPrompts, knowledgeStore, household, priority, priorities, profileAt, householdAnswered, profileQA, yearlyAnswers, freeCashSnoozeUntil, ...(homeLayout ? { homeLayout } : {}), ...(actHistory ? { actHistory } : {}), cardAnswers: realAnswers };
+      const storeNow = store;
+      saveChainRef.current = saveChainRef.current.then(async () => {
+        const stamp = stampOfBlob(blob);
+        let ok = true;
+        if (modelStorageRef.current) {
+          const wrote = await writeSavedStore(modelStorageRef.current, savedStoreRef.current, storeNow);
+          if (wrote) { savedStoreRef.current = storeNow; ok = await saveState("storeStamp", stamp); } else ok = false;
+        }
+        const copied = await saveState("appData", { ...blob, storeStamp: stamp });
+        setSaveFailed(!(ok && copied));
+      });
       // Same trigger as the regular save — if a folder is actively connected, write a
       // fresh backup there too, throttled to at most once every 5 minutes so rapid
       // edits don't hammer the disk with a new file on every keystroke.
@@ -4333,7 +5396,7 @@ export default function BeingWealthyLedger() {
       }
     }, 500);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [transactions, rules, accounts, budgets, cashBuffer, merchantAliases, holdingSnapshots, goals, debtSchedules, otherInvestments, chatThreads, savedPrompts, knowledgeStore, household, priority, priorities, profileAt, householdAnswered, ready]);
+  }, [store, ready]);
 
   function showToast(msg) {
     setToast(msg);
@@ -4343,6 +5406,11 @@ export default function BeingWealthyLedger() {
   const [confirmingReset, setConfirmingReset] = useState(false);
 
   function resetAll() {
+    setProfileQA(emptyProfileStore());
+    setYearlyAnswers({});
+    setFreeCashSnoozeUntil("");
+    setHomeLayout(undefined);
+    setActHistory(undefined);
     setTransactions([]);
     setAccounts([]);
     setBudgets({});
@@ -4350,22 +5418,22 @@ export default function BeingWealthyLedger() {
     setGoals([]);
     setDebtSchedules([]);
     setOtherInvestments([]);
+    setMerchantLinks(emptyLinks());
+    setMatchKeys({});
     setChatThreads([]); // old conversations reference specific numbers that go stale
     setConfirmingReset(false);
-    showToast("Transactions, accounts, budgets, holdings, goals, debt schedules, assets, and chat history cleared. Rules, merchant groups, and saved prompts are untouched.");
+    showToast("Transactions, accounts, budgets, holdings, goals, debt schedules, assets, and chat history cleared. Rules, spending groups, and saved prompts are untouched.");
   }
 
   /** The single definition of "what a complete backup contains" — shared by the
    *  manual download button and folder-based auto-backup, so there's exactly one
    *  place to update if a new field is ever added. Two backup paths independently
-   *  deciding what to include would risk them silently drifting apart over time. */
+   *  deciding what to include would risk them silently drifting apart over time.
+   *  Version 2 (backlog 437, 759): the model's store as it stands, whole, with the review-card
+   *  answers put inside it (they are still saved under a key of their own), and the data format
+   *  it is in, so an app of a later version can read it and bring it up to date. */
   function buildBackupPayload() {
-    return {
-      beingWealthyBackup: true,
-      exportedAt: new Date().toISOString(),
-      version: 1,
-      data: { transactions, rules, accounts, budgets, cashBuffer, merchantAliases, holdingSnapshots, goals, debtSchedules, otherInvestments, chatThreads, savedPrompts },
-    };
+    return buildBackupV2(store, new Date().toISOString());
   }
 
   /** Everything persisted, in one file. This is the entire fix for a very real,
@@ -4388,7 +5456,9 @@ export default function BeingWealthyLedger() {
     URL.revokeObjectURL(url);
     setLastBackupAt(Date.now());
     saveState("lastBackupAt", Date.now());
-    showToast("Backup downloaded — keep this file somewhere safe, like a synced cloud folder.");
+    // Account numbers read from statements are kept as printed, so the file holds them (V5.2; decided 29 Oct).
+    const holdsNumbers = accounts.some((a) => a.identifiers && Object.keys(a.identifiers).length > 0);
+    showToast("Backup downloaded — keep this file somewhere safe, like a synced cloud folder." + (holdsNumbers ? " It includes your full account numbers, so keep it private." : ""));
   }
 
   /** Writes a fresh backup directly into the connected folder — no download prompt,
@@ -4456,6 +5526,11 @@ export default function BeingWealthyLedger() {
   }
 
   const [pendingImportFile, setPendingImportFile] = useState(null);
+  // Backlog 759: the one safety copy kept before the book is replaced (what is kept, a notice saying what the app did, and the confirmation for going back).
+  const [safetyInfo, setSafetyInfo] = useState(null);       // { why, at, schemaVersion } of the copy kept, or null
+  const [dataNotice, setDataNotice] = useState(null);       // { kind: "updated" | "restored" | "wentback", at, from, to, kept }
+  const [pendingGoBack, setPendingGoBack] = useState(false);
+  const [blockedStore, setBlockedStore] = useState(null);   // { from, to, reason }: the saved book is from a newer version of the app, so it is not opened and nothing is saved
   const [importError, setImportError] = useState(null);
   const importInputRef = useRef(null);
 
@@ -4466,6 +5541,13 @@ export default function BeingWealthyLedger() {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(reader.result);
+        // A version 2 file holds the store itself; it is checked in full here, so a damaged one is refused before anything is replaced.
+        if (parsed && typeof parsed === "object" && parsed.beingWealthyBackup === true && parsed.version === 2) {
+          const read = readBackup(parsed);
+          if (read.report.problems.length) { setImportError("That backup file has a problem and was not restored: " + read.report.problems[0]); return; }
+          setPendingImportFile(parsed);
+          return;
+        }
         if (!parsed || typeof parsed !== "object" || !parsed.data || typeof parsed.data !== "object") {
           setImportError("That doesn't look like a Being Wealthy backup file.");
           return;
@@ -4479,42 +5561,100 @@ export default function BeingWealthyLedger() {
     reader.readAsText(file);
   }
 
+  /** Backlog 759: before the book is replaced (a restore, or going back), what is here now is kept as the one safety copy.
+   *  An empty book is not worth a copy, and a browser that cannot save is not asked to. A copy that should have been kept and could not
+   *  stops the replacement: a restore with no way back must be the person's choice, not an accident of a full disk. */
+  async function keepBeforeReplace(why) {
+    const adapter = modelStorageRef.current;
+    if (!adapter || isDemoActive() || !bookHasContent(store, RECORD_COLLECTIONS)) return { ok: true, kept: false };
+    const at = Date.now();
+    const done = await keepSafetyCopy(adapter, store, why, at);
+    if (done) setSafetyInfo({ why, at, schemaVersion: store.schemaVersion });
+    return { ok: done, kept: done, at };
+  }
+  const COULD_NOT_KEEP = "could not keep a copy of what is here now first (this browser's storage is full or blocked), so nothing was changed. Use Backup first to save a file, then try again.";
+
+  /** Put the kept copy back. What is here now becomes the kept copy in its place, so going back can itself be undone. */
+  async function goBackToSafetyCopy() {
+    setPendingGoBack(false);
+    const copy = await readSafetyCopy(modelStorageRef.current);
+    if (!copy) { setImportError("There is no earlier copy to go back to."); setSafetyInfo(null); setDataNotice(null); return; }
+    const opened = openSavedStore(copy.store);
+    if (opened.status === "newer" || opened.status === "unreadable") { setImportError("Nothing was changed. The kept copy cannot be opened by this version of the app: " + opened.reason + "."); return; }
+    const kept = await keepBeforeReplace("goback");
+    if (!kept.ok) { setImportError("Going back: the app " + COULD_NOT_KEEP); return; }
+    setStore(removeImpossibleLinks(linkRulesToGroups(opened.store)));
+    setDataNotice({ kind: "wentback", at: Date.now(), kept: kept.kept });
+    showToast("Went back to the earlier copy.");
+  }
+
   /** Every field restored with a safe fallback, the same pattern used when loading
    *  from localStorage on startup — a backup taken before some future field existed
    *  should never leave the app in a half-populated, broken state. */
-  function confirmImport() {
+  async function confirmImport() {
+    if (pendingImportFile.version === 2 && pendingImportFile.store) {
+      const read = readBackup(pendingImportFile);
+      if (read.report.problems.length) { setImportError("That backup file has a problem and was not restored: " + read.report.problems[0]); setPendingImportFile(null); return; }
+      const kept = await keepBeforeReplace("restore");
+      if (!kept.ok) { setImportError("Restore: the app " + COULD_NOT_KEEP); setPendingImportFile(null); return; }
+      setStore(read.store);
+      setPendingImportFile(null);
+      setDataNotice({ kind: "restored", at: Date.now(), kept: kept.kept });
+      showToast("Backup restored — this replaced everything that was in this browser.");
+      return;
+    }
+    const kept1 = await keepBeforeReplace("restore");
+    if (!kept1.ok) { setImportError("Restore: the app " + COULD_NOT_KEEP); setPendingImportFile(null); return; }
     const d = pendingImportFile.data || {};
     const restored = migrateIdentity(d.transactions || [], d.merchantAliases || []); // a backup made before payee identity carries the older keys
-    setTransactions(restored.transactions);
-    setRules(withoutStarterRules(d.rules));
-    setBudgets(d.budgets || {});
-    setCashBuffer(d.cashBuffer || 0);
-    setMerchantAliases(restored.aliases);
-    setHoldingSnapshots(d.holdingSnapshots || []);
-    setGoals(d.goals || []);
-    setDebtSchedules(d.debtSchedules || []);
-    setChatThreads(d.chatThreads || []);
-    setSavedPrompts(d.savedPrompts || []);
+    const flat = flattenBackupData(d);
+    // The whole store is built from the file in one step (version 2 step V5.1e): every field restored with a safe
+    // fallback, the same pattern used when loading on startup.
+    const L = {
+      transactions: restored.transactions, rules: withoutStarterRules(d.rules), budgets: retireOldBudgetKeys(d.budgets), cashBuffer: d.cashBuffer || 0,
+      merchantAliases: restored.aliases, holdingSnapshots: d.holdingSnapshots || [], goals: d.goals || [], debtSchedules: d.debtSchedules || [],
+      chatThreads: d.chatThreads || [], savedPrompts: d.savedPrompts || [],
+      // Reset rather than keep, for the same reason as every field above: these point at
+      // transactions and accounts from the data being replaced, so carrying the current
+      // browser's copies over would apply them to a different dataset (backlog 366).
+      knowledgeStore: d.knowledgeStore || emptyKnowledgeStore(), freeCashSnoozeUntil: d.freeCashSnoozeUntil || "", ...(d.homeLayout ? { homeLayout: d.homeLayout } : {}), ...(d.actHistory ? { actHistory: d.actHistory } : {}), merchantLinks: normalizeLinks(d.merchantLinks), matchKeys: normalizeMatchKeys(d.matchKeys),
+    };
+    const ca = Array.isArray(d.cardAnswers) ? d.cardAnswers : [];
+    cardAnswersRef.current = ca; setRealAnswers(ca);
+    // a backup made before the profile was included leaves these as they were
+    if (d.profile) {
+      const pf = flat;
+      L.profileQA = pf.profileQA && pf.profileQA.answers ? pf.profileQA : emptyProfileStore();
+      L.household = pf.household || { me: true }; L.householdAnswered = !!pf.householdAnswered;
+      L.priority = pf.priority || null; L.priorities = pf.priorities || []; L.profileAt = pf.profileAt || {}; L.yearlyAnswers = pf.yearlyAnswers || {};
+    } else {
+      L.profileQA = profileQA; L.household = household; L.householdAnswered = householdAnswered;
+      L.priority = priority; L.priorities = priorities; L.profileAt = profileAt; L.yearlyAnswers = yearlyAnswers;
+    }
     if (d.otherInvestments) {
-      setAccounts(d.accounts || []);
-      setOtherInvestments(d.otherInvestments);
+      L.accounts = d.accounts || [];
+      L.otherInvestments = d.otherInvestments;
     } else {
       // Restoring a backup taken before the unification — migrate it the same way
       // live data gets migrated on load.
       const { migratedAccounts, migratedEntries } = migrateToOtherInvestments(d.accounts || [], d.assetBalances || [], d.manualAssets || []);
-      setAccounts(migratedAccounts);
-      setOtherInvestments(migratedEntries);
+      L.accounts = migratedAccounts;
+      L.otherInvestments = migratedEntries;
     }
+    const built = storeFromLists(L);
+    if (built.report.problems.length) console.warn("Some restored records were set aside whole because the model would not take them:", built.report.problems.slice(0, 10));
+    setStore(built.store);
     setPendingImportFile(null);
+    setDataNotice({ kind: "restored", at: Date.now(), kept: kept1.kept });
     showToast("Backup restored — this replaced everything that was in this browser.");
   }
 
   function reapplyRules() {
     let changed = 0, protectedCount = 0;
     setTransactions((prev) => prev.map((t) => {
-      const isManual = !t.matchedRuleId && !!t.category; // categorized with no rule behind it = a deliberate manual override
+      const isManual = !!t.handEdited || (!t.matchedRuleId && !!t.category); // set by the person in Review (or with no rule behind it) = a deliberate manual choice
       if (isManual) { protectedCount++; return t; }
-      const rule = matchRule(t.description, rules);
+      const rule = matchRule(t.description, rules, false, t);
       const newCategory = rule ? rule.category : null;
       const newSub = rule ? rule.subCategory : null;
       const newFreqClass = rule ? (rule.frequencyClass || null) : null;
@@ -4549,15 +5689,55 @@ export default function BeingWealthyLedger() {
   // HomeScreen.jsx stays pure/presentational with zero App.jsx imports, avoiding
   // any circular-import risk between the two files).
   const bankAccountsForHome = useMemo(() => accounts.filter((a) => a.type === "bank"), [accounts]);
-  const cashToday = useMemo(
-    () => computeAggregateCashBalance(bankAccountsForHome, transactions, todayStr),
-    [bankAccountsForHome, transactions, todayStr]
+  // Version 2 step V4 (backlog 404): cash is read from the model, so the figure and
+  // the date it stands on come from one place. The total itself is unchanged - the
+  // same readings, added the same way - but it now arrives with each account's own
+  // as-of date, which `cashAsOfForHome` passes to the screen.
+  const homeModel = useMemo(
+    () => carryLoanAnchors(modelFromAppState({ accounts, transactions: transactions || [], holdingSnapshots, otherInvestments, debtSchedules }).store, store), // backlog 702: the loan anchors are in the app's store
+    [accounts, transactions, holdingSnapshots, otherInvestments, debtSchedules, store]
   );
+  const cashAsOfForHome = useMemo(
+    () => cashOn(homeModel, modelSelectors, todayStr),
+    [homeModel, todayStr]
+  );
+  const cashToday = cashAsOfForHome.value;
   const netWorthForHome = useMemo(
-    () => computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules),
-    [accounts, holdingSnapshots, otherInvestments, debtSchedules]
+    () => computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules, store),
+    [accounts, holdingSnapshots, otherInvestments, debtSchedules, store]
   );
-  const debtSummaryForHome = useMemo(() => computeDebtSummary(debtSchedules, todayStr), [debtSchedules, todayStr]);
+  const debtSummaryForHome = useMemo(() => debtSummaryOfAll(homeModel, debtSchedules, todayStr), [homeModel, debtSchedules, todayStr]);
+  // What Home reads from the Debt screen (backlog 750 step 4): each loan as the Debt screen sees it, a month ago too, and this month's EMI row; loans paid from the bank with no summary or schedule are named.
+  const debtForHome = useMemo(() => {
+    try {
+      const ago = (() => { const [y, m, d] = todayStr.split("-").map(Number), last = new Date(Date.UTC(y, m - 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 8) + String(Math.min(d, last)).padStart(2, "0"); })();
+      const thisPeriod = todayStr.slice(0, 7), anchored = new Set(modelSelectors.loansWithAnchor(homeModel));
+      const loans = accounts.filter((a) => a.type === "debt").map((acct) => {
+        const mine = debtSchedules.filter((x) => x.accountId === acct.id);
+        if (mine.length === 0 && !anchored.has(acct.id)) return null;
+        const sm = debtSummaryOf(homeModel, mine, acct.id, todayStr);
+        if (!sm || !sm.hasData) return null;
+        const merged = mergeDebtEntries(mine), anchorOn = sm.source === "anchor";
+        const lp = anchorOn ? modelSelectors.loanPlan(homeModel, acct.id, { onOrBefore: todayStr }) : null;
+        const row = anchorOn ? (lp && lp.plan && !lp.plan.error ? lp.plan.rows.find((r) => r.period === thisPeriod) : null) : merged[thisPeriod];
+        const sa = debtSummaryOf(homeModel, mine, acct.id, ago);
+        const reaches = sa && sa.hasData && (sa.source === "anchor" ? sa.anchorDate <= ago : (Object.keys(merged).sort()[0] || "9") <= ago.slice(0, 7));
+        return { id: acct.id, name: acct.nickname, institution: acct.institution, owed: sm.currentOutstanding, owedMonthAgo: reaches ? sa.currentOutstanding : null, emi: sm.nextEmiAmount, lastPeriod: sm.planEnd || Object.keys(merged).sort().pop() || null,
+          complete: !!sm.loanComplete, source: anchorOn ? "anchor" : "schedule", anchorDate: sm.anchorDate, rate: sm.rate, estimated: !!sm.estimated, provisional: anchorOn && sm.provisional ? sm.provisional.length : 0, monthRow: row && typeof row.emi === "number" ? { emi: row.emi, principal: row.principal, interest: row.interest } : null };
+      }).filter(Boolean);
+      const known = new Set(loans.map((l) => l.id));
+      const notKnown = loansWithoutSchedule(transactions, debtSchedules, accounts).filter((id) => !known.has(id) && !anchored.has(id)).map((id) => ({ id, name: (accounts.find((a) => a.id === id) || {}).nickname || "A loan" }));
+      return debtHomeOf({ loans, notKnown, today: todayStr, money: (n) => "₹" + Math.round(n).toLocaleString("en-IN"), day: loanDayWords });
+    } catch (e) { return null; }
+  }, [accounts, debtSchedules, homeModel, transactions, todayStr]);
+  // The saved schedules plus, for a loan known from a loan account summary, its generated plan: what the EMI ties read (backlog 698). A saved schedule wins any month it covers.
+  const tieSchedules = useMemo(() => { try { return debtSchedules.concat(planSchedulesOf(homeModel, todayStr)); } catch (e) { return debtSchedules; } }, [debtSchedules, homeModel, todayStr]);
+  // Loan interest (debt schedules) counts as expense in the savings rate; loans paid in the transactions with no schedule are named in a caveat.
+  const loanInterestForHome = useMemo(() => loanInterestByMonth(debtSchedules), [debtSchedules]);
+  const loanGapForHome = useMemo(() => loansWithoutSchedule(transactions, debtSchedules, accounts), [transactions, debtSchedules, accounts]);
+  // The complete months behind the See tiles and the income profile (backlog 312/313): income, spending, savings, investing, by month.
+  const seeFiguresForHome = useMemo(() => seeMonthlyFigures(transactions, { loanInterest: loanInterestForHome, todayKey: todayStr.slice(0, 7) }), [transactions, loanInterestForHome, todayStr]);
+  const spendPartsForHome = useMemo(() => seeSpendParts(transactions, seeFiguresForHome, { loanInterest: loanInterestForHome }), [transactions, seeFiguresForHome, loanInterestForHome]);
 
   // The real cash-flow forecast (backlog #41/#45). Originally deferred - building
   // Home first surfaced what looked like a forecasting bug (school fees projected
@@ -4568,22 +5748,37 @@ export default function BeingWealthyLedger() {
   // already handles cadence correctly and has since an earlier session. #49 is
   // retracted (see BACKLOG.md's correction) and the forecast card now ships.
   const currentMonthKeyForHome = todayStr.slice(0, 7);
+  // V5.3e step 5c (backlog 560): the rows the analysis reads. How often comes from the person's answers, then the dates, then the library; control from necessity where it is known.
+  // The stored rows are not changed: Review, the Rules tab and every edit still read and write them.
+  const analysisRows = useMemo(() => (transactions.length ? effectiveLabels({ transactions, accounts, rules, merchantAliases, entries: MERCHANT_LIBRARY, asOf: transactions.reduce((m, t) => ((t.date || "") > m ? t.date : m), "").slice(0, 10) }).transactions : transactions), [transactions, accounts, rules, merchantAliases]);
   const commitmentsForHome = useMemo(
-    () => computeRecurringCommitments(transactions, accounts, rules, merchantAliases),
-    [transactions, accounts, rules, merchantAliases]
+    () => computeRecurringCommitments(analysisRows, accounts, rules, merchantAliases),
+    [analysisRows, accounts, rules, merchantAliases]
   );
+  const debtKeysForHome = useMemo(() => commitmentsForHome.filter((c) => c.category === "Transfer").map((c) => c.key), [commitmentsForHome]); // bills the forecast labels as debt payments (backlog 799)
   const forecastStreamsForHome = useMemo(
-    () => computeForecastStreams(transactions, accounts, commitmentsForHome, merchantAliases, currentMonthKeyForHome),
-    [transactions, accounts, commitmentsForHome, merchantAliases, currentMonthKeyForHome]
+    () => computeForecastStreams(analysisRows, accounts, commitmentsForHome, merchantAliases, currentMonthKeyForHome, yearlyAnswers),
+    [analysisRows, accounts, commitmentsForHome, merchantAliases, currentMonthKeyForHome, yearlyAnswers]
   );
-  const amountBehaviorsForHome = useMemo(() => computeAmountBehaviors(transactions, merchantAliases), [transactions, merchantAliases]);
+  const amountBehaviorsForHome = useMemo(() => computeAmountBehaviors(analysisRows, merchantAliases, accounts), [analysisRows, merchantAliases, accounts]);
   // The review deck: every merchant the engine cannot fully settle, from the SAME function onboarding uses (demo only until #72).
   // The engine for the person's own data: the same functions, but with the rules the person actually has (their own, learned, and the starter set)
   // in place of the starter set alone - so import, the review cards and the Review screen all work from one rule book.
   const liveEngine = useMemo(() => ({ ...DEMO_JOURNEY_SOURCE.engine, seedRules: () => rules }), [rules]);
   const groupNames = useMemo(() => [...new Set(merchantAliases.filter((g) => (g.type || "category") === "category").map((g) => g.canonical))], [merchantAliases]);
+  // Loans whose summary something else disagrees with (the EMI leaves on another day, the EMI debits changed, a later statement shows another rate or EMI): one line on Home, the reasons on the Debt screen (731 step 6).
+  const newerSummaryHome = useMemo(() => {
+    try { return homeModel ? newerSummaryAsks({ store: homeModel, transactions, schedules: tieSchedules, today: new Date().toISOString().slice(0, 10) }) : []; } catch (e) { return []; }
+  }, [homeModel, transactions, tieSchedules]);
+  // 749: a debit linked to a loan that fits a schedule month (the EMI within Rs 5, near its due date, the oldest unpaid month) is tied to that month at once, without a question.
+  // Debt Control says so, why, and offers an Undo; whatever does not fit is listed there, not guessed at. Idempotent: it only ties debits nobody has answered.
+  useEffect(() => {
+    if (isDemoActive() || !homeModel) return;
+    let r; try { r = autoTieEmis({ transactions, schedules: tieSchedules }); } catch (e) { return; }
+    if (r.transactions !== transactions) setTransactions(r.transactions);
+  }, [transactions, tieSchedules]); // eslint-disable-line react-hooks/exhaustive-deps
   const deckForHome = useMemo(() => {
-    if (!transactions.length) return null;
+    if (!transactions.length && !(holdingSnapshots || []).length) return null; // a book that holds only holdings still gets the holdings cards (backlog 634)
     const live = !isDemoActive();
     if (live) {
       // ONE definition of "needs you" (backlog #125): a card per merchant with at least one stored row that is not fully categorised.
@@ -4594,31 +5789,100 @@ export default function BeingWealthyLedger() {
         merchantKey: (t) => merchantCore(t.merchant || normalizeMerchant(t.description) || t.description || "") || "\u2014",
         remarkOf: (t) => remarkOf(t.description),
         // Payments to different people that carry the same remark are ONE card (#166) - unless the library knows the payee, the AI says it is a merchant, or a rule for that payee already decides the row.
-        cardKey: (t) => { const rk = remarkOf(t.description); if (!rk || t.counterpartyType === "merchant" || findLibraryEntry(t.aiKey || t.description)) return null; const mr = t.matchedRuleId ? rules.find((x) => x.id === t.matchedRuleId) : null; if (mr && mr.scope !== "remark") return null; return "remark:" + remarkKeyOf(rk); },
-        suggest: (t) => { const lib = findLibraryEntry(t.aiKey || t.description); const sg = suggestGroup(t, merchantAliases.filter((g) => (g.type || "category") === "category"), lib); const rk = !lib && t.counterpartyType !== "merchant" ? remarkTheme(remarkOf(t.description)) : null; /* a person's remark only SUGGESTS a group, and only where the library knows nothing (#165) */ const grp = { ...(sg ? { group: sg.group } : rk ? { group: rk.group } : {}), ...(rk && !sg ? { remarkHint: { group: rk.group, label: rk.label, also: rk.also } } : {}), ...(t.__offer ? { linkedAccountId: t.__offer } : {}) }; return lib ? { ...grp, category: lib.category, subCategory: lib.category === "Expense" ? lib.sub : undefined, control: lib.category === "Expense" ? (COMMITTED_GROUPS.has(lib.group) ? "Committed" : "Flexible") : undefined } : grp; },
+        cardKey: (t) => { const rk = remarkOf(t.description); if (!rk || t.counterpartyType === "merchant" || findLibraryEntry(keyOfRow(t) || t.description, t.direction)) return null; const mr = t.matchedRuleId ? rules.find((x) => x.id === t.matchedRuleId) : null; if (mr && mr.scope !== "remark") return null; return "remark:" + remarkKeyOf(rk); },
+        suggest: (t) => { const lk = lookupWithRemark(findLibraryEntry, { name: keyOfRow(t) || t.description, description: t.description, direction: t.direction }), lib = lk.lib, op = hintsFromOpinion(lk.opinion); /* a remark that points somewhere else than the payee: no library answer, a card showing both (backlog 339) */ const sg = suggestGroup(t, merchantAliases.filter((g) => (g.type || "category") === "category"), lib); const rk = !lib && t.counterpartyType !== "merchant" ? remarkTheme(remarkOf(t.description)) : null; /* a person's remark only SUGGESTS a group, and only where the library knows nothing (#165) */ const grp = { ...(sg ? { group: sg.group } : rk ? { group: rk.group } : {}), ...(rk && !sg ? { remarkHint: { group: rk.group, label: rk.label, also: rk.also } } : op.remarkHint && !sg ? { group: op.remarkHint.group, remarkHint: op.remarkHint } : {}), ...(op.counterpartyHint ? { counterpartyHint: op.counterpartyHint } : {}), ...hintsFromRefund(lk.refund), ...(t.__offer ? { linkedAccountId: t.__offer } : {}) }; if (lk.refund) return { ...grp, group: lk.refund.group || grp.group, category: "Expense", subCategory: lk.refund.sub }; /* a refund to confirm: prefilled with the merchant's expense answer, the card asks (backlog 340) */ return lib ? { ...grp, category: lib.category, subCategory: lib.category === "Expense" ? lib.sub : undefined, necessity: lib.category === "Expense" && (lib.necessity === "Necessary" || lib.necessity === "Lifestyle") ? lib.necessity : undefined } : grp; },
       }).map((c) => { const o = c.txnIds.map((id) => offerByRow.get(id)).find(Boolean); return { ...c, ...(o ? { offer: { noteKey: o.note.key, accountId: o.account.id, accountName: o.account.nickname } } : {}), spec: { missing: (x) => missingFieldsOf(x, true), options: (field, sim) => needsYouOptions(field, sim, accounts, groupNames) } }; });
-      // "Does this repeat?": a large one-off payment nothing recognises as a bill, over a long enough history. Not asked when the person already
-      // marked that merchant Recurring. Sits at the end of the deck and is not counted as something that "needs you".
-      let repeats = [];
+      // "Does this repeat?": a large one-off payment, over a long enough history. Asked even when a rule already counts it as repeating (16 Oct).
+      // Sits at the end of the deck and is not counted as something that "needs you".
+      let repeats = [], notSureIds = [];
       try {
         const bankIdSet = new Set(accounts.filter((a) => a.type === "bank" || a.type === "creditCard").map((a) => a.id));
         const rr = computeOnboardingResult(transactions.filter((t) => bankIdSet.has(t.accountId)), liveEngine, realAnswers, null);
-        repeats = rr.repeatCards.filter((c) => { const ids = new Set((c.samples || []).map((x) => x.id)); return !transactions.some((t) => ids.has(t.id) && t.frequencyClass === "Recurring"); });
+        const catOf = new Map(transactions.map((t) => [t.id, t.category]));
+        // "Not sure" is an answer (the card is not asked again) but not a confirmation: the payment stays counted with the caution.
+        const notSure = new Set(realAnswers.filter((a) => String(a.key).startsWith("repeat:") && a.label === "Not sure").map((a) => String(a.key).slice(7)));
+        notSureIds = (rr.groups || []).filter((g) => notSure.has(g.key)).flatMap((g) => [...g.rows].map((r) => r.id)).filter((id) => catOf.get(id) === "Expense");
+        repeats = rr.repeatCards.filter((c) => (c.samples || []).every((x) => catOf.get(x.id) === "Expense")); // card bills and loan payments are not asked about; asked even when a rule already counts the payment as repeating: one sighting is not yet confirmation (the payment stays counted; the card only removes the caution)
       } catch (e) { repeats = []; }
-      return { cards: [...cards, ...repeats], needs: cards.length, repeats: repeats.length, merchants: cards.length, sorted: 0 };
+      // "Is this a dividend?": a credit the two readers disagree about (V5.3b.4a, backlog 493). Asked first; counted as something that needs you.
+      const divCards = buildDividendCards(transactions, { fmtDate: fmtDay, fmtMoney: fmtRupees });
+      // "Are these the same merchant or person?": a card per set of names (V5.3c). Optional: not counted as something that needs you.
+      const combineCards = buildCombineCards(transactions, merchantLinks, { findLibrary: (name, dir) => findLibraryEntry(name, dir, true), core: (n) => merchantCore(n), title: titleCase, accounts, fmtDate: fmtDay, fmtMoney: fmtRupees });
+      // "Is VI Vodafone Idea?": a library name of two letters makes no rule unless the person confirms it (V5.3d, backlog 513). Optional too.
+      const shortCards = buildShortNameCards(transactions, rules, merchantLinks, { findLibrary: (name, dir) => findLibraryEntry(name, dir, true), fmtDate: fmtDay, fmtMoney: fmtRupees });
+      // "Is the library's filing right?": a card per payee the library matched with Medium or Low confidence and the person has not answered (V5.3e step 5b). Optional: not counted as something that needs you.
+      let libraryCards = [];
+      try { libraryCards = libraryReviewDeckCards(buildLibraryReviewCards({ transactions, accounts, rules, entries: MERCHANT_LIBRARY }), transactions, { title: titleCase, fmtDate: fmtDay, fmtMoney: fmtRupees, newIds: lastImportIds, groupNames, currentGroup: (rs) => rs.map((t) => groupOfRow(t, groupMap)).find(Boolean) || null }); } catch (e) { libraryCards = []; }
+      // "The library now files X differently. Use its new filing?": a library rule is the person's; a correction is offered, never applied (backlog 620 step 5, 622). Optional too.
+      let libraryChanges = [];
+      try { libraryChanges = libraryChangeCards(rules, MERCHANT_LIBRARY, transactions, LIBRARY_VERSION, { fmtDate: fmtDay, fmtMoney: fmtRupees }); } catch (e) { libraryChanges = []; }
+      // "The bank printed X for these payments. Name them that?": a row the AI gave no name may take the counterparty the bank printed as its key; never silent (backlog 624, step 5). Optional too.
+      let printedNames = [];
+      try { printedNames = buildPrintedNameCards(transactions, rules, merchantLinks, { fmtDate: fmtDay, fmtMoney: fmtRupees }); } catch (e) { printedNames = []; }
+      // "Is this the same fund?": a holding whose name was reworded between two snapshots of one account; never silent (backlog 632, V5.4a). Optional too.
+      let fundNames = [];
+      try { fundNames = buildFundCards(holdingSnapshots, merchantLinks, { accounts, fmtDate: fmtDay, fmtMoney: fmtRupees }); } catch (e) { fundNames = []; }
+      // "Did charges take these units?": an NPS or ULIP account whose units fell between two statements (backlog 636). Optional too.
+      let unitCharges = [];
+      try { unitCharges = buildChargeCards(holdingSnapshots, merchantLinks, merchantAliases, { accounts, fmtDate: fmtDay, fmtMoney: fmtRupees }); } catch (e) { unitCharges = []; }
+      let lumpCards = []; // "Is this a part-payment of this loan?" (backlog 704): a loan payment that is not an EMI, on a loan with an anchor
+      try { lumpCards = buildLumpSumCards(transactions, homeModel, { accounts, fmtDate: fmtDay, fmtMoney: fmtRupees, today: new Date().toISOString().slice(0, 10) }); } catch (e) { lumpCards = []; }
+      return { cards: [...divCards, ...cards, ...libraryCards, ...libraryChanges, ...printedNames, ...fundNames, ...unitCharges, ...lumpCards, ...combineCards, ...shortCards, ...repeats], needs: cards.length + divCards.length, libraryReviews: libraryCards.length, libraryChanges: libraryChanges.length, printedNames: printedNames.length, fundNames: fundNames.length, charges: unitCharges.length, lumpSums: lumpCards.length, combines: combineCards.length, shorts: shortCards.length, repeats: repeats.length, pendingIds: [...repeats.flatMap((c) => (c.samples || []).map((x) => x.id)), ...notSureIds], merchants: cards.length + divCards.length, sorted: 0 };
     }
     const bankIds = new Set(accounts.filter((a) => a.type === "bank" || a.type === "creditCard").map((a) => a.id));
     const r = computeOnboardingResult(live ? transactions.filter((t) => bankIds.has(t.accountId)) : transactions, live ? liveEngine : DEMO_JOURNEY_SOURCE.engine, live ? realAnswers : (demoAnswers && demoAnswers.cardAnswers) || [], null);
     const answeredRepeat = (c) => !!(demoAnswers && demoAnswers[/school/i.test(c.name) ? "feeAns" : "insAns"]);
     return { cards: [...r.deck, ...r.repeatCards.filter((c) => !answeredRepeat(c))], merchants: r.merchants, sorted: r.sorted };
-  }, [transactions, accounts, demoAnswers, realAnswers, liveEngine, groupMap, groupNames, merchantAliases, accountOffers]);
+  }, [transactions, accounts, demoAnswers, realAnswers, liveEngine, groupMap, groupNames, merchantAliases, accountOffers, merchantLinks, rules, lastImportIds, holdingSnapshots, debtSchedules, homeModel, tieSchedules]);
+  // After every import (the first one once its journey is over): the library cards open by themselves, the latest import's payees first, then the older unanswered ones. Closing the deck skips them; the Home note stays (backlog 579).
+  useEffect(() => {
+    if (!libraryAfterImport || realJourney || isDemoActive() || !deckForHome) return;
+    const have = new Set(transactions.map((t) => t.id));
+    if (!lastImportIds.every((id) => have.has(id))) return; // the import's rows are not in yet
+    if (!(deckForHome.libraryReviews > 0)) { setLibraryAfterImport(false); return; }
+    const tm = setTimeout(() => { setLibraryAfterImport(false); setLibraryDeckOpen(true); }, 700);
+    return () => clearTimeout(tm);
+  }, [libraryAfterImport, realJourney, deckForHome, transactions, lastImportIds]);
+  const spendGroupsForGoals = useMemo(() => [...new Set(Object.values(forecastStreamsForHome).filter((x) => x.category === "Expense" && x.subCategory2).map((x) => x.subCategory2))].sort(), [forecastStreamsForHome]);
+  const plannedSpendsForHome = useMemo(() => computePlannedSpends(goals, holdingSnapshots, accounts, transactions), [goals, holdingSnapshots, accounts, transactions]);
+  const pendingRepeatIdsForHome = useMemo(() => new Set((deckForHome && deckForHome.pendingIds) || []), [deckForHome]);
   const projectionForHome = useMemo(() => {
     if (cashToday === null) return null;
     return computeCashProjection(cashToday, todayStr, 3, {
       commitments: commitmentsForHome, amountBehaviors: amountBehaviorsForHome,
-      forecastStreams: forecastStreamsForHome, accounts, cashBuffer,
+      forecastStreams: forecastStreamsForHome, accounts, cashBuffer, plannedSpends: plannedSpendsForHome,
     });
-  }, [cashToday, todayStr, commitmentsForHome, amountBehaviorsForHome, forecastStreamsForHome, accounts, cashBuffer]);
+  }, [cashToday, todayStr, commitmentsForHome, amountBehaviorsForHome, forecastStreamsForHome, accounts, cashBuffer, plannedSpendsForHome]);
+  // One view of every component and its gap (backlog 662). The Coverage screen, the stale-account card on Home and the "balances up to N days old" line all read it.
+  const coverageForScreen = useMemo(() => coverageView({ accounts, transactions, holdingSnapshots, otherInvestments, debtSchedules, store }, todayStr), [accounts, transactions, holdingSnapshots, otherInvestments, debtSchedules, store, todayStr]);
+  const coverageLinesForHome = useMemo(() => coverageLines(coverageForScreen, todayStr), [coverageForScreen, todayStr]);
+  // The oldest open bank account's last word, snoozed or not (the line must not vanish when a prompt is snoozed).
+  const balanceAgeForHome = useMemo(() => {
+    const r = coverageForScreen.rows.filter((x) => x.type === "bank" && x.ageDays !== null).sort((a, b) => b.ageDays - a.ageDays)[0];
+    return r ? { id: r.accountId, nickname: r.nickname, lastDate: r.lastUpdated, days: r.ageDays } : null;
+  }, [coverageForScreen]);
+  // Free cash for the next 30 days: lowest balance, less what is set aside, less the cushion (#206).
+  // Bank cash set aside in an Emergency fund goal is not free to use (L28); it never exceeds the cash held.
+  const emergencyCashForHome = useMemo(() => Math.min(Math.max(0, cashToday || 0), goals.filter((g) => g && g.type === "emergency").reduce((s, g) => s + (g.emergencyCash || 0), 0)), [goals, cashToday]);
+  const freeCashForHome = useMemo(() => freeCashNext30(projectionForHome, (cashBuffer || 0) + emergencyCashForHome, todayStr), [projectionForHome, cashBuffer, emergencyCashForHome, todayStr]);
+  const freeCashWorkingForHome = useMemo(() => freeCashWorking(projectionForHome, todayStr, 30, commitmentsForHome, pendingRepeatIdsForHome), [projectionForHome, todayStr, commitmentsForHome, pendingRepeatIdsForHome]);
+  // Learners L16 / L28: the free cash held at the last month-ends, with the working for each (no rates are worked out).
+  const idleSeriesForHome = useMemo(() => (cashToday === null ? [] : deployableAtMonthEnds(analysisRows, accounts, rules, merchantAliases, yearlyAnswers, (cashBuffer || 0) + emergencyCashForHome, todayStr, 6, { goals, holdingSnapshots })),
+    [cashToday, analysisRows, accounts, rules, merchantAliases, yearlyAnswers, cashBuffer, emergencyCashForHome, todayStr, goals, holdingSnapshots]);
+  // Group E learners (what threatens it): each reads the person's own history and compares it with itself.
+  const threatsForHome = useMemo(() => computeThreats({ transactions: analysisRows, todayStr, idleSeries: idleSeriesForHome, holdingSnapshots, commitments: commitmentsForHome }),
+    [analysisRows, todayStr, idleSeriesForHome, holdingSnapshots, commitmentsForHome]);
+  // Planned spends (Short-term goals) and whether cash covers each on the day it leaves (#219). The check runs over a projection
+  // long enough to reach the farthest one, not only the usual 3 months.
+  const plannedShortfallsForHome = useMemo(() => {
+    if (cashToday === null || plannedSpendsForHome.length === 0) return { shortfalls: [], squeeze: null };
+    const months = Math.min(36, Math.max(3, monthsToFarthest(plannedSpendsForHome, todayStr)));
+    const proj = computeCashProjection(cashToday, todayStr, months, {
+      commitments: commitmentsForHome, amountBehaviors: amountBehaviorsForHome,
+      forecastStreams: forecastStreamsForHome, accounts, cashBuffer, plannedSpends: plannedSpendsForHome,
+    });
+    return { shortfalls: plannedShortfalls(proj, plannedSpendsForHome, cashBuffer, todayStr), squeeze: reserveSqueeze(proj, cashBuffer) };
+  }, [cashToday, todayStr, commitmentsForHome, amountBehaviorsForHome, forecastStreamsForHome, accounts, cashBuffer, plannedSpendsForHome]);
 
   // Months of real history - the ladder Home's "Your patterns" card is meant to
   // show (Snapshot -> Emerging patterns -> Reliable patterns -> Stronger forecasts,
@@ -4627,10 +5891,65 @@ export default function BeingWealthyLedger() {
   const monthsOfHistoryForHome = useMemo(() => new Set(transactions.map((t) => t.date.slice(0, 7))).size, [transactions]);
 
   const goalsTrackingForHome = useMemo(() => {
-    const invested = holdingSnapshots.length ? holdingSnapshots[holdingSnapshots.length - 1].totalInvested || 0 : 0;
-    const value = holdingSnapshots.length ? holdingSnapshots[holdingSnapshots.length - 1].totalCurrentValue || 0 : 0;
-    return computeGoalsTracking(goals, invested, value, todayStr);
-  }, [goals, holdingSnapshots, todayStr]);
+    // Backlog 411: this read a field that does not exist (totalInvested; the real one is
+    // totalInvestedValue) from only the last snapshot in the list, so invested was always 0.
+    // It now takes each account's latest printed reading from the model, as the Goals screen does.
+    const m = investmentsOn(homeModel, modelSelectors, todayStr);
+    return computeAllGoalsTracking(goals, { holdingsIndex: buildHoldingsIndex(accounts, holdingSnapshots, otherInvestments), accounts, holdingSnapshots, portfolioInvested: m.invested, portfolioCurrent: m.current, todayStr });
+  }, [goals, homeModel, todayStr, accounts, holdingSnapshots, otherInvestments]);
+
+  // What the See page's tiles and cards read (backlog 795). Each one mirrors what the detail screen shows, so a tile and the screen it opens cannot disagree.
+  // Goals: the same plan code and the same monthly totals as the Goals screen's "Can you afford all of it?" bar.
+  const goalsTileInputForHome = useMemo(() => {
+    const long = goals.filter((g) => (g.yearsToGoal || 0) >= 1), perGoal = goalsTrackingForHome.perGoal || {};
+    const planOf = (g) => {
+      const res = perGoal[g.id] || {}, months = monthsBetween(todayStr, computeGoalTargetDate(g));
+      const m = computeGoalMath(g.costToday, g.inflationRate, g.returnRate, g.yearsToGoal, goalMathOpts(g));
+      const cur = (res.trackedCurrentValue || 0) + (Number(g.lumpsumPlanned) || 0) + (res.source === "pooled" && g.type === "retirement" && g.retirement ? Number(g.retirement.savedToday) || 0 : 0), sip = Number(g.sipPlannedMonthly) || 0;
+      const planned = g.type !== "emergency" && g.type !== "shortterm" && !g.fundingMethod && Number(g.costToday) > 0 && Number(g.returnRate) > 0 && months > 0;
+      return { m, cur, sip, months, planned };
+    };
+    const needs = long.filter((g) => (g.state || "active") === "active" && Number(g.costToday) > 0 && Number(g.returnRate) > 0).map((g) => {
+      const { m, months } = planOf(g); if (months <= 0) return null;
+      return { monthly: Math.max(0, monthlyUnder({ target: m.targetCorpus, returnPct: g.returnRate, months, stepUpPct: g.sipStepUpPct, current: perGoal[g.id] ? perGoal[g.id].trackedCurrentValue || 0 : 0 })), going: Number(g.sipPlannedMonthly) || 0 };
+    }).filter(Boolean);
+    const list = long.map((g) => {
+      const st = g.state || "active", { m, cur, sip, months, planned } = planOf(g);
+      if (!planned || st !== "active") return { name: g.name, status: "other" };
+      const v = goalVerdict({ target: m.targetCorpus, current: cur, sipMonthly: sip, stepUpPct: g.sipStepUpPct, returnPct: g.returnRate, months });
+      return { name: g.name, status: v.status === "behind" ? "behind" : "onTrack" };
+    });
+    // The Emergency fund when it is not fully funded: the same target and funding as its card on the Goals screen (backlog 831).
+    const avgExpense = computeAverageMonthlyExpense(transactions);
+    const short = goals.filter((g) => g.type === "emergency" && (g.state || "active") === "active").map((g) => {
+      const target = Math.round((g.emergencyMonths || 6) * avgExpense * 100) / 100, have = (perGoal[g.id] || {}).trackedCurrentValue || 0;
+      return { name: g.name, pct: target > 0 ? Math.min(100, (have / target) * 100) : 100 };
+    }).filter((x) => x.pct < 100);
+    return { count: goals.length, going: Math.round(needs.reduce((t, n) => t + n.going, 0)), still: Math.round(needs.reduce((t, n) => t + Math.max(0, n.monthly - n.going), 0)), goals: list, short };
+  }, [goals, goalsTrackingForHome, todayStr, transactions]);
+  // Investments by kind, from each account's latest reading (the same readings investmentsOn sums).
+  const investTileInputForHome = useMemo(() => {
+    const positions = [];
+    Object.values(homeModel.accounts).forEach((a) => {
+      if (a.type !== "demat" && a.type !== "mutualFund") return;
+      const p = modelSelectors.latestPositionOn(homeModel, a.id, todayStr); if (!p) return;
+      positions.push({ kind: a.type === "mutualFund" ? "Mutual Funds" : "Equity / Demat", value: p.value, invested: typeof p.investedValue === "number" ? p.investedValue : 0, asOf: p.asOf });
+    });
+    // A vehicle is something you own, not an investment (backlog 817): it stays in Net worth but is left out of this tile. A flat or land stays in.
+    const vehicleIds = new Set(accounts.filter((a) => a.type === "otherInvestment" && a.assetSubtype === "Vehicle").map((a) => a.id));
+    const vehicleValue = [...(netWorthForHome.dated || []), ...(netWorthForHome.undated || [])].reduce((s, d) => s + (vehicleIds.has(d.accountId) ? d.value || 0 : 0), 0);
+    return { positions, otherValue: Math.max(0, (netWorthForHome.otherInvestmentsValue || 0) - vehicleValue) };
+  }, [homeModel, todayStr, netWorthForHome, accounts]);
+  // What you own, account by account, for the Net worth card's "almost all of it is in ..." line.
+  const nwAssetsForHome = useMemo(() => {
+    const byId = new Map(accounts.map((a) => [a.id, a]));
+    return [...(netWorthForHome.dated || []), ...(netWorthForHome.undated || [])].map((d) => { const a = byId.get(d.accountId); return a && a.type !== "creditCard" && a.type !== "debt" ? { name: a.nickname || a.institution || "an account", value: d.value } : null; }).filter(Boolean);
+  }, [accounts, netWorthForHome]);
+  // Policies as the Protection tile reads them: the printed sum insured, premium, next due date and end date.
+  const protectionInputForHome = useMemo(() => accounts.filter((a) => a.type === "insurance" && a.policy && a.policy.fields).map((a) => {
+    const f = a.policy.fields, v = (k) => (f[k] ? f[k].value : null), num = (k) => (typeof v(k) === "number" ? v(k) : null);
+    return { name: a.nickname || null, group: v("group") || null, sumInsured: num("sumInsured"), totalPremium: num("totalPremium"), nextDue: v("nextDue") || null, endsOn: v("endOrRenewal") || null };
+  }), [accounts]);
 
   // "Next step" and "Worth your attention" (backlog #41), ported faithfully from
   // home-prototype-v1.html's own nextStep()/attention() logic - the priority
@@ -4703,12 +6022,23 @@ export default function BeingWealthyLedger() {
     const m = CARD_ISSUER_PATTERNS.find((p) => normalizedPatternMatches(norm, normalizeForMatch(p.pattern)));
     return m ? { name: m.name, isIntermediary: !!m.isIntermediary } : null;
   };
+  // The EMIs of the loans the app already holds (a loan summary's, else the latest row of a saved schedule): a debt payment that equals one is left to Debt Control, which suggests the loan it may belong to (757).
+  const loanEmisForFlags = useMemo(() => {
+    const out = [];
+    accounts.filter((a) => a.type === "debt").forEach((a) => {
+      const L = loanControl && loanControl.loans && loanControl.loans[a.id];
+      if (L && typeof L.emi === "number") { out.push(L.emi); return; }
+      const rows = (tieSchedules || []).filter((sc) => sc && sc.accountId === a.id).flatMap((sc) => sc.entries || []).filter((e) => typeof e.emi === "number").sort((x, y) => String(y.period).localeCompare(String(x.period)));
+      if (rows.length) out.push(rows[0].emi);
+    });
+    return out;
+  }, [accounts, loanControl, tieSchedules]);
   const missingObjectsForHome = useMemo(() => detectMissingObjects({
     transactions, commitments: commitmentsForHome,
-    accountFlags: { trackedCardIssuers: trackedCardIssuerNames, hasLoan, trackedInvestmentPlatforms: trackedInvestmentPlatformNames },
+    accountFlags: { trackedCardIssuers: trackedCardIssuerNames, hasLoan, loanEmis: loanEmisForFlags, trackedInvestmentPlatforms: trackedInvestmentPlatformNames, trackedInsurers: accounts.filter((a) => a.type === "insurance").map((a) => (a.policy && a.policy.fields && a.policy.fields.insurer && a.policy.fields.insurer.value) || a.institution) },
     matchCardIssuer: matchCardIssuerDirect,
     matchLibraryEntry: findLibraryEntry,
-  }), [transactions, commitmentsForHome, trackedCardIssuerNames, hasLoan, trackedInvestmentPlatformNames]);
+  }), [transactions, commitmentsForHome, trackedCardIssuerNames, hasLoan, loanEmisForFlags, trackedInvestmentPlatformNames, accounts]);
 
   // Reconcile live detector output into the Knowledge Store (backlog #56).
   // A real state update (not a useMemo) because this is where the "don't
@@ -4733,6 +6063,16 @@ export default function BeingWealthyLedger() {
   }, [transactions, accounts, ready]);
 
   const knowledgeItemsForHome = activeKnowledgeItems(knowledgeStore);
+  // 757: the loan-or-card payments the bank shows with no account behind them, for the Debt screen: what the bank shows, in words. The person can say it is not a debt payment (the same dismissal as on Home).
+  const debtSeenForScreen = useMemo(() => {
+    const active = new Set(knowledgeItemsForHome.map((i) => i.id));
+    return missingObjectsForHome.filter((f) => f.type === "loan" || f.type === "debtPayment").map((f) => {
+      const id = missingObjectToKnowledgeItem(f, "").id;
+      if (!active.has(id)) return null;
+      const facts = seenFacts({ transactionIds: f.transactionIds, transactions, money: inr });
+      return facts ? { id, words: facts.words } : null;
+    }).filter(Boolean);
+  }, [missingObjectsForHome, knowledgeItemsForHome, transactions]);
   function snoozeHomeKnowledgeItem(idOrIds) {
     const now = new Date(); const until = new Date(now.getTime() + 30 * 86400000);
     const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
@@ -4746,6 +6086,126 @@ export default function BeingWealthyLedger() {
       setView("landing");
     } else if (step.act === "conflicts") { setReviewMode("conflicts"); setView("review"); } else setView(step.act || "upload");
   }
+  // "Is this account still in use?" (backlog #195)
+  // The assumed yearly price rise for the yearly check (#216): the Retirement goal's own rate when there is one, else 6%. Shown
+  // on the card and changeable there, so it is never hidden (a named setting; the threshold engine, #217, will own it later).
+  const defaultInflationPct = useMemo(() => { const g = goals.find((x) => x.type === "retirement" && Number(x.inflationRate) > 0); return g ? Number(g.inflationRate) : 6; }, [goals]);
+  function snoozeFreeCash() {
+    setFreeCashSnoozeUntil(snoozedUntil(todayStr));
+    showToast("Okay, we'll leave this for a month.");
+  }
+  function answerYearlyCheck(item, choice, opts) {
+    setYearlyAnswers((prev) => ({ ...prev, [item.key]: buildYearlyAnswer(choice, opts || {}, todayStr, item.total) }));
+    if (choice === "later") showToast("We'll ask again in a month.");
+    else if (choice === "never") showToast("Okay, we won't ask about " + item.name + " again.");
+    else showToast(item.name + ": your answer is now part of the forecast.");
+  }
+  // The four answers on the Coverage screen. Bank and card use the same functions as the old stale card; an other investment that has not changed gets a new dated entry with the same value.
+  function answerCoverage(row, choice, closedOn) {
+    const id = row.accountId;
+    if (choice === "upload") {
+      if (row.group === "statements") answerStaleAccount({ id, nickname: row.nickname }, "statement");
+      else setView("upload");
+      return;
+    }
+    if (choice === "updateValue") { setView("investments"); return; }
+    if (choice === "summary") { openUploadFor({ loanId: id, kind: "summary" }); return; } // 746: the loan summary is added on the Upload screen, already pointed at this loan
+    if (choice === "unchanged") {
+      if (row.group === "valued") {
+        const last = otherInvestments.filter((e) => e.accountId === id).sort((a, b) => String(a.asOfDate).localeCompare(String(b.asOfDate))).slice(-1)[0];
+        if (!last) return;
+        setOtherInvestments((prev) => [...prev, { ...last, id: uid("oi"), asOfDate: todayStr, importedAt: Date.now(), confirmed: true }]);
+        showToast(row.nickname + ": value confirmed as of today.");
+      } else answerStaleAccount({ id, nickname: row.nickname }, "unchanged");
+      return;
+    }
+    if (choice === "closed") { answerStaleAccount({ id, nickname: row.nickname }, "closed", closedOn); return; }
+    answerStaleAccount({ id, nickname: row.nickname }, "later");
+  }
+  function setCoverageLimit(row, days) {
+    if (!(days > 0)) return;
+    setAccounts((prev) => prev.map((a) => (a.id === row.accountId ? { ...a, checkEveryDays: Math.round(days) } : a)));
+    showToast(row.nickname + ": we will ask after " + Math.round(days) + " days.");
+  }
+  // The three answers on a matured fixed deposit (backlog 646). Renewed or paid out, the old deposit closes on its maturity date; a renewal then asks for the new receipt.
+  function answerFdMaturity(item, choice) {
+    const id = item.id;
+    if (choice === "later") { setAccounts((prev) => snoozeAccount(prev, id, todayStr, 14)); showToast("We'll ask again in two weeks."); return; }
+    setAccounts((prev) => closeAccount(prev, id, item.maturityDate).map((a) => (a.id === id ? { ...a, maturedAs: choice === "renewed" ? "renewed" : "paid out" } : a)));
+    if (choice === "renewed") { showToast(item.nickname + " closed on its maturity date. Add the new receipt and it becomes a new deposit."); setView("upload"); }
+    else showToast(item.nickname + " marked as paid out. Its value should now be in a bank account; your next statement will show it.");
+  }
+  function answerStaleAccount(item, choice, closedOn) {
+    const id = item.id;
+    if (choice === "statement") { onNextStepAct({ act: "addStatement", title: "Add a newer statement for " + item.nickname, body: "Your last statement for " + item.nickname + " is over a month old." }); return; }
+    if (choice === "unchanged") { setAccounts((prev) => confirmUnchanged(prev, id, todayStr)); showToast(item.nickname + ": balance confirmed as of today."); return; }
+    if (choice === "closed") { setAccounts((prev) => closeAccount(prev, id, closedOn)); showToast(item.nickname + " marked as closed. It no longer counts in your cash or forecast."); return; }
+    setAccounts((prev) => snoozeAccount(prev, id, todayStr, 14)); showToast("We'll ask again in two weeks.");
+  }
+  // Profile questions (backlog #189): turn a card's plain answer into the stored answer for that question.
+  function answerProfileQuestion(item, raw) {
+    const nowIso = new Date().toISOString(), k = item.k, id = item.id;
+    if (id === "P13") {
+      if (raw.choice === "yes") {
+        const a = profileAgeOf({ answers: profileQA.answers, asOf: todayStr }), ra = profileRetirementAgeOf({ answers: profileQA.answers });
+        setProfileQA((q) => snoozeProfileQuestion(q, k, nowIso, 3)); // said yes and went off to do it: not a skip, back in 3 days if still no goal
+        setGoalSeed({ type: "retirement", years: a !== null && ra !== null && ra > a ? ra - a : null }); setView("goals");
+      } else if (raw.choice === "later") setProfileQA((q) => skipProfileQuestion(q, k, nowIso));
+      else setProfileQA((q) => neverProfileQuestion(q, k));
+      return;
+    }
+    if (id === "P14") {
+      if (raw.choice === "yes") { setProfileQA((q) => snoozeProfileQuestion(q, k, nowIso, 3)); setGoalSeed({ type: "education", years: null }); setView("goals"); }
+      else if (raw.choice === "later") setProfileQA((q) => skipProfileQuestion(q, k, nowIso));
+      else setProfileQA((q) => neverProfileQuestion(q, k));
+      return;
+    }
+    let value = raw;
+    if (id === "P23") value = raw.choice === "none" ? { choice: "none" } : { goalId: raw.choice };
+    if (id === "P03") value = /^\d+$/.test(raw.choice) ? { age: Number(raw.choice) } : raw; // 85 / 90 / 95, or "not sure"
+    if (id === "P20") value = { access: raw.choice };
+    else if (id === "P21") value = raw.year ? { openedYear: raw.year } : raw;
+    setProfileQA((q) => recordProfileAnswer(q, k, value, item.form.form === "confirm" ? "confirmed" : "asked", nowIso));
+  }
+  function skipProfileQ(item) { setProfileQA((q) => skipProfileQuestion(q, item.k, new Date().toISOString())); }
+  function neverProfileQ(item) { setProfileQA((q) => neverProfileQuestion(q, item.k)); }
+  function removeProfileQ(k) { setProfileQA((q) => removeProfileAnswer(q, k)); }
+  // What a policy printed about people (names, relations, ages) is moved into the profile; the policy keeps only each person's role and a reference (PROFILE_MODEL.md section 4).
+  // Runs when a policy is saved or restored, and once for policies saved earlier. What the person answered themselves (age) is never replaced.
+  useEffect(() => {
+    if (!ready) return;
+    const now = new Date().toISOString(), base = householdAnswered ? syncHousehold(profileQA, household, now) : profileQA; // the ticks are placeholders first, so a policy can fill them
+    const r = movePeopleToProfile(accounts, base, { householdAnswered, now });
+    if (r.changed) { setAccounts(r.accounts); setProfileQA(r.qa); }
+  }, [ready, accounts, profileQA, householdAnswered, household]);
+  // The household ticks are kept in the profile as family placeholders ("has children"), so a policy can fill in names later (PROFILE_MODEL.md). Ticks stay as they are.
+  useEffect(() => {
+    if (!ready || !householdAnswered) return;
+    setProfileQA((q) => { const n = syncHousehold(q, household, new Date().toISOString()); return JSON.stringify(Object.keys(n.answers).sort()) === JSON.stringify(Object.keys(q.answers || {}).sort()) ? q : n; });
+  }, [ready, household, householdAnswered]);
+  // The household as the screens read it: the ticks the person gave, plus any group they confirmed through a named person (imported people not yet confirmed do not count).
+  const householdEff = useMemo(() => ({ ...household, ...confirmedGroups(profileQA.answers) }), [household, profileQA]);
+  // A name printed on a statement waits as a candidate until the person says it is theirs (it may be someone else's statement).
+  // A5 (D11 to D14): a statement is checked against the names the person has confirmed before it is imported. The app holds one person's accounts.
+  const holderCheck = (printed) => holderGate(printed, namesOf(profileQA.answers));
+  function holderYes(name) { const now = new Date().toISOString(); setProfileQA((q) => acceptName(q, name, now)); }
+  function holderNo(name, institution) { const now = new Date().toISOString(); setProfileQA((q) => rejectName(addNameCandidate(q, name, institution || null, now), name, now)); }
+  // The other holders of a joint account are kept as text on the account once it exists (decision D14); the account appears when the statement is read, so they wait here.
+  const pendingCoHolders = useRef(null);
+  function holderFiled(gate, institution) { if (gate && gate.coHolders && gate.coHolders.length) pendingCoHolders.current = { institution: institution || "", names: gate.coHolders, knownIds: new Set(accounts.map((a) => a.id)), at: Date.now() }; }
+  useEffect(() => {
+    const p = pendingCoHolders.current; if (!p) return;
+    const r = attachCoHolders(accounts, p, Date.now());
+    if (r.done) pendingCoHolders.current = null;
+    if (r.accounts !== accounts) setAccounts(r.accounts);
+  }, [accounts]);
+  function answerName(name, yes) { setProfileQA((q) => (yes ? confirmName : rejectName)(q, name, new Date().toISOString())); }
+  function confirmFamily(id) { setProfileQA((q) => confirmPerson(q, id, new Date().toISOString())); }
+  function familyRelation(id, rel) { setProfileQA((q) => setFamilyRelation(q, id, rel, new Date().toISOString())); }
+  // Act history (backlog 801): the person's answers and put-offs, newest first, so Read and Dismissed can show them. A pause with no record of its own ("local") is also kept here.
+  function logActHistory(entry) { setActHistory((prev) => addActHistory(prev, entry)); }
+  function unlogActHistory(key) { setActHistory((prev) => { const next = (prev || []).filter((h) => h && h.key !== key); return next.length ? next : undefined; }); }
+  function reopenHomeKnowledgeItem(id) { setKnowledgeStore((prev) => reopenKnowledgeItem(prev, id, new Date().toISOString())); }
   function dismissHomeKnowledgeItem(id) {
     setKnowledgeStore((prev) => dismissKnowledgeItem(prev, id, new Date().toISOString()));
   }
@@ -4758,6 +6218,45 @@ export default function BeingWealthyLedger() {
   // is to GATHER real candidates (it has the real data these need: accounts,
   // projections, the Knowledge Store) and hand them to the one place that
   // decides what's worth showing.
+  // The facts the profile questions need, worked out from data already held. Used by Home (which question to ask) and by Settings > Your profile (the same questions, listed).
+  function buildProfileCtx() {
+    const holdingNames = {}, accountValue = {};
+    accounts.forEach((a) => {
+      const snaps = holdingSnapshots.filter((x) => x.accountId === a.id).sort((x, y) => String(x.asOfDate).localeCompare(String(y.asOfDate)));
+      const last = snaps[snaps.length - 1];
+      if (last) { holdingNames[a.id] = (last.holdings || []).map((h) => h.instrumentName || h.name || "").filter(Boolean); accountValue[a.id] = last.totalCurrentValue || 0; }
+    });
+    otherInvestments.forEach((o) => { accountValue[o.accountId] = o.currentValue || accountValue[o.accountId] || 0; });
+    // Facts the newer questions need, worked out from data already here: each loan's end month and implied yearly rate, the biggest holding's share, whether Ask has been used.
+    const debtInfo = {};
+    accounts.filter((a) => a.type === "debt").forEach((a) => {
+      const merged = mergeDebtEntries(debtSchedules.filter((x) => x.accountId === a.id)), periods = Object.keys(merged).sort(); if (!periods.length) return;
+      const cur = merged[periods.filter((x) => x <= todayStr.slice(0, 7)).pop() || periods[0]], opening = cur && (cur.closingBalance + cur.principal);
+      debtInfo[a.id] = { end: new Date(periods[periods.length - 1] + "-01T00:00:00Z").toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" }), rate: opening > 0 && cur.interest >= 0 ? (cur.interest / opening) * 12 * 100 : null };
+    });
+    const byInstrument = {}; let marketTotal = 0;
+    accounts.filter((a) => a.type === "demat" || a.type === "mutualFund").forEach((a) => {
+      const snaps = holdingSnapshots.filter((x) => x.accountId === a.id).sort((x, y) => String(x.asOfDate).localeCompare(String(y.asOfDate))), last = snaps[snaps.length - 1];
+      (last ? last.holdings || [] : []).forEach((h) => { const v = h.currentValue || 0, k = h.instrumentKey || h.instrumentName || h.name; if (!k || v <= 0) return; marketTotal += v; byInstrument[k] = { key: k, name: h.instrumentName || h.name || k, value: ((byInstrument[k] || {}).value || 0) + v }; });
+    });
+    const topI = Object.values(byInstrument).sort((x, y) => y.value - x.value)[0];
+    const topHolding = topI && marketTotal > 0 ? { key: topI.key, name: topI.name, pct: (topI.value / marketTotal) * 100 } : null;
+    const pctx = { asOf: todayStr, months: monthsOfHistoryForHome, goals, accounts, holdingNames, accountValue, debtInfo, topHolding, askUsed: chatThreads.length > 0 };
+    return pctx;
+  }
+  // Months of cover (P33, backlog #281): bank cash plus the holdings assigned to the Emergency fund goal, against every recurring commitment's monthly share,
+  // counted the way the cash forecast counts commitments.
+  const coverForHome = useMemo(() => {
+    const refinement = computeCardPaymentRefinement(commitmentsForHome, amountBehaviorsForHome, forecastStreamsForHome, accounts);
+    const ess = essentialMonthly({ commitments: commitmentsForHome, amountBehaviors: amountBehaviorsForHome, excludedKeys: refinement.excludedRecurringKeys, reroutedKeys: computeRerouteEligibleKeys(commitmentsForHome), refinedAmounts: refinement.refinedDebtPaymentAmounts, closedAccountIds: new Set(accounts.filter((a) => !isOpen(a)).map((a) => a.id)), transactions: analysisRows, cardAccountIds: new Set(accounts.filter((a) => a.type === "creditCard").map((a) => a.id)) });
+    const emergency = emergencyFromGoals(goals, buildHoldingsIndex(accounts, holdingSnapshots)).total, cover = monthsOfCover({ cash: cashToday, emergency, monthly: ess.monthly });
+    return { monthly: ess.monthly, count: ess.count, items: ess.items, variableMonthly: ess.variable ? ess.variable.monthly : 0, cover, choices: cushionChoices(ess.monthly), emergencyGoalSet: (goals || []).some((g) => g && g.type === "emergency") };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commitmentsForHome, amountBehaviorsForHome, forecastStreamsForHome, accounts, cashToday, goals, holdingSnapshots, otherInvestments, analysisRows]);
+  // Settings > Your profile (backlog #278): the same questions as Home asks, listed with their answers. Worked out only while that screen is open.
+  const profileScreenData = useMemo(() => (view === "profile" ? profileView(buildProfileCtx(), profileQA, { household, householdAnswered, priorities, cashBuffer, profileAt, cover: coverForHome }) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, profileQA, accounts, holdingSnapshots, otherInvestments, debtSchedules, goals, chatThreads, household, householdAnswered, priorities, cashBuffer, profileAt, todayStr, monthsOfHistoryForHome, coverForHome]);
   const homeCandidates = useMemo(() => {
     const candidates = knowledgeItemsForHome.map(fromKnowledgeItem);
     // Cash buffer as its own real signal (backlog #61), not silence: reported
@@ -4790,6 +6289,140 @@ export default function BeingWealthyLedger() {
         evidence: [],
       });
     }
+    // A person a policy named, waiting for the person's yes or a relation (PROFILE_MODEL.md section 9). One at a time; counts against the two open profile cards.
+    const familyPending = pendingPeople(profileQA.answers)[0];
+    if (familyPending) {
+      const REL = { partner: "partner or spouse", children: "child", parents: "parent", other: "someone else" }, d = familyPending.doubt, src = accounts.find((a) => familyPending.from && a.id === familyPending.from.accountId);
+      const via = src ? " on your " + (((src.policy && src.policy.fields && src.policy.fields.insurer && src.policy.fields.insurer.value) || src.nickname || "insurance")) + " policy" : " on your policy";
+      const quoted = familyPending.printed ? ' as "' + familyPending.printed + '"' : "";
+      const other = d === "second_partner" ? Object.values(profileQA.answers).map((x) => x && x.value).find((v) => v && v.relation === "partner" && v.name && !v.doubt && v.name !== familyPending.name) : null;
+      candidates.push({
+        id: null, score: 0.7, action: { label: "Answer", act: null }, inlineType: "familyConfirm", familyQ: { id: familyPending.id, name: familyPending.name, relation: familyPending.relation, doubt: d || null },
+        title: d === "relation_unknown" || familyPending.relation === "other" ? "How is " + familyPending.name + " related to you?" : d === "second_partner" ? "Who is " + familyPending.name + "?" : "Is " + familyPending.name + " your " + REL[familyPending.relation] + "?",
+        body: d === "relation_unknown" || familyPending.relation === "other" ? "Named" + via + quoted + ". Your answer is kept in your profile."
+          : d === "second_partner" ? "Named" + via + quoted + ". You already have " + (other ? other.name : "someone") + " as your partner."
+          : d === "not_ticked" ? "Named" + via + quoted + ". Your household answer does not include " + ({ partner: "a partner", children: "children", parents: "parents", other: "anyone else" })[familyPending.relation] + " yet."
+          : "Named" + via + quoted + ". Confirming keeps your profile right.",
+        evidence: [],
+      });
+    }
+    // A name read from a statement: is it the person's? One at a time, after any person waiting from a policy.
+    const namePending = !familyPending ? pendingName(profileQA.answers) : null;
+    if (namePending) {
+      candidates.push({
+        id: null, score: 0.68, action: { label: "Answer", act: null }, inlineType: "nameConfirm", nameQ: { name: namePending.name },
+        title: "Is " + namePending.name + " your name?",
+        body: "Printed on your " + (namePending.from ? namePending.from + " " : "") + "statement. Confirming lets the app recognise you on your policies and transfers.",
+        evidence: [],
+      });
+    }
+    // Profile questions (backlog #189): learned from the data where possible, asked only to confirm or fill a gap, at most two open at a time
+    // INCLUDING the three questions above, so Home never turns into a form.
+    {
+      const openAbove = (familyPending ? 1 : 0) + (namePending ? 1 : 0) + (!householdAnswered && monthsOfHistoryForHome >= 1 ? 1 : 0) + (!priority && monthsOfHistoryForHome >= 1 ? 1 : 0) + (!cashBuffer && monthsOfHistoryForHome >= 1 ? 1 : 0);
+      const pctx = buildProfileCtx();
+      pickQuestions(pctx, profileQA, { slots: 2 - openAbove }).forEach((item) => {
+        candidates.push({
+          id: null, score: item.score, action: { label: "Answer", act: null }, inlineType: "profileQ", profileQ: item,
+          title: item.form.title, body: [item.form.because, "Why we ask: " + item.form.why].filter(Boolean).join(" "), evidence: [],
+        });
+      });
+    }
+    // A fixed deposit past its maturity date: was it renewed? (backlog 646) Until it is answered the old figure stays, with its date.
+    accounts.filter((a) => a.type === "otherInvestment" && a.assetSubtype === "FD" && isOpen(a) && a.maturityDate && a.maturityDate <= todayStr && !(a.staleSnoozeUntil && a.staleSnoozeUntil > todayStr))
+      .sort((x, y) => x.maturityDate.localeCompare(y.maturityDate)).slice(0, 2).forEach((a) => {
+        const v = fdValueOf(a, otherInvestments, todayStr);
+        const when = new Date(a.maturityDate + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+        candidates.push({
+          id: null, score: 0.9, action: { label: "Answer", act: null }, inlineType: "fdMaturity",
+          fdMaturity: { id: a.id, nickname: a.nickname, maturityDate: a.maturityDate, valueText: v && v.total ? inr(v.total) : null },
+          title: a.nickname + ": matured " + when,
+          body: "Was it renewed? If it was, add the new receipt and it becomes a new deposit. If it paid out, the money should now be in a bank account.", evidence: [],
+        });
+      });
+    // An account with no word from it for 30+ days: is it still in use? (backlog #195) One card per account, at most two at a time.
+    if (monthsOfHistoryForHome >= 1) {
+      coverageForScreen.rows.filter((r) => r.group === "statements" && r.pastLimit && r.status !== "snoozed").sort((a, b) => b.ageDays - a.ageDays)
+        .map((r) => ({ id: r.accountId, nickname: r.nickname, type: r.type, lastDate: r.lastUpdated, days: r.ageDays })).slice(0, 2).forEach((st) => {
+        const acct = accounts.find((a) => a.id === st.id);
+        // Read from the model's dated readings (version 2 step V4, backlog 404); an account
+        // with no dated reading keeps the stored balance it always showed.
+        const bal = acct && acct.type === "bank"
+          ? (() => { const b = homeModel.accounts[acct.id] ? modelSelectors.balanceOn(homeModel, acct.id, todayStr) : null; return b && b.value != null ? b.value : (acct.lastKnownBalance || 0); })()
+          : 0;
+        const when = new Date(st.lastDate).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+        candidates.push({
+          id: null, score: 0.85, action: { label: "Answer", act: null }, inlineType: "staleAccount",
+          staleAcct: { id: st.id, nickname: st.nickname, type: st.type, balance: bal, balanceText: inr(bal), suggestedClosedOn: suggestedClosedOn(acct, transactions), today: todayStr },
+          title: st.nickname + ": last statement " + when,
+          body: "Is this account still in use? A newer statement keeps your cash picture right.", evidence: [],
+        });
+      });
+    }
+    // Free cash for the next 30 days (#206): a card when something can be parked in a liquid fund, plain words when cash is going below zero.
+    if (monthsOfHistoryForHome >= 1 && cashToday !== null && !(balanceAgeForHome && balanceAgeForHome.days > 30)) {
+      const fc = freeCashForHome;
+      const dt = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
+      if (fc.state === "free" && !isSnoozed(freeCashSnoozeUntil, todayStr)) {
+        candidates.push({
+          id: null, score: 0.87, action: { label: "Not now", act: null }, inlineType: "freeCash", freeCash: fc,
+          title: inr(fc.amount) + " is free to park in a liquid fund",
+          body: "Based on your usual spending, not a worst case: your cash stays above your cushion for the next 30 days even without it. Cash is lowest on " + dt(fc.lowDate) + ".",
+          evidence: ["Lowest projected balance (" + dt(fc.lowDate) + "): " + inr(fc.balance), "Set aside for planned spends: " + inr(fc.reserved), "Your cushion: " + inr(fc.cushion), "Free to park: " + inr(fc.amount), ...workingLines(freeCashWorkingForHome)],
+        });
+      } else if (fc.state === "negative") {
+        candidates.push({
+          id: null, score: 0.89, action: { label: "Open Cash Flow", act: "cashflow" }, inlineType: null, lane: LANES.ALERTS,
+          title: "Your cash may run out on " + dt(fc.firstNegativeDate),
+          body: "Projected cash goes below zero (" + inr(fc.balance) + ") in the next 30 days, before any planned spend is counted on top. Nothing is free to park until that is sorted out.",
+          evidence: ["Projected cash on that day: " + inr(fc.balance), ...workingLines(freeCashWorkingForHome)],
+        });
+      }
+    }
+    // Group E learners: spending outpacing income, cover falling, a holding growing as a share, commitments that are new, ended or gone up.
+    const THREAT_SCORE = { L40: 0.7, L41: 0.66, L44: 0.58, L45: 0.57, L42: 0.54 };
+    threatsForHome.forEach((f) => candidates.push({ id: null, score: THREAT_SCORE[f.id] || 0.5, action: { label: f.act === "cashflow" ? "Open Cash Flow" : f.act === "goals" ? "Open goals" : f.act === "investments" ? "Open investments" : "Open recurring", act: f.act }, inlineType: null, title: f.title, body: f.body, evidence: f.evidence, learner: f.id }));
+    // Learners L16 and L28: free cash held at every recent month-end, and Emergency fund goal money held in the bank, each with the opportunity cost as an "if".
+    const idle = findIdleMoney({ series: idleSeriesForHome });
+    if (idle) {
+      const fcNow = freeCashForHome, now = fcNow.state === "below" ? " Looking ahead, your next 30 days are different: free cash falls to " + inr(fcNow.lowFree) + " on " + new Date(fcNow.lowDate + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" }) + ", " + inr(fcNow.shortBy) + " under your cushion (see Cash Flow)." : fcNow.state === "negative" ? " Looking ahead, your next 30 days are different: projected cash goes below zero (see Cash Flow)." : "";
+      const pend = freeCashWorkingForHome && freeCashWorkingForHome.pending.length ? " Included in that forecast while unconfirmed: " + freeCashWorkingForHome.pending.map((x) => x.name + " " + inr(-x.amount)).join(", ") + "." : "";
+      candidates.push({ id: null, score: 0.5, action: { label: "Open Cash Flow", act: idle.act }, inlineType: null, title: idle.title, body: idle.body + now + (now ? pend : ""), evidence: idle.evidence, learner: idle.id });
+    }
+    const emCash = findEmergencyCash({ cashSetAside: emergencyCashForHome });
+    if (emCash) candidates.push({ id: null, score: 0.52, action: { label: "Open goals", act: emCash.act }, inlineType: null, title: emCash.title, body: emCash.body, evidence: emCash.evidence, learner: emCash.id });
+    // Learner L27: no Emergency fund goal is set. A fact with the months of cover already worked out; opens Goals.
+    const noEmergency = findNoEmergencyGoal({ goals, cover: coverForHome, monthsOfHistory: monthsOfHistoryForHome });
+    if (noEmergency) candidates.push({ id: null, score: 0.55, action: { label: "Open goals", act: noEmergency.act }, inlineType: null, title: noEmergency.title, body: noEmergency.body, evidence: noEmergency.evidence, learner: noEmergency.id });
+    // A planned spend (Short-term goal) that cash may not cover on the day it leaves (#219): one card each, soonest first.
+    plannedShortfallsForHome.shortfalls.slice(0, 2).forEach((sf) => {
+      const when = new Date(sf.date + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+      candidates.push({
+        id: null, score: 0.9, action: { label: "Open goal", act: "goals" }, inlineType: null, lane: LANES.ALERTS,
+        title: sf.name + ": cash may " + (sf.level === "cannot" ? "not cover it" : "run low") + " on " + when,
+        body: inr(sf.amount) + " leaves on that day and your projected cash after it is " + (sf.balance < 0 ? "below zero (" + inr(sf.balance) + ")" : inr(sf.balance) + ", under your " + inr(sf.cushion) + " cushion") + (sf.alreadyShort ? ". Your cash is already " + (sf.level === "cannot" ? "below zero" : "under your cushion") + " that day without it (" + inr(sf.balanceWithout) + "), so this trip is not the cause. See Cash Flow." : ". Setting aside about " + inr(sf.suggestedMonthly) + " a month from now would cover it."),
+        evidence: ["Needs: " + inr(sf.amount), "Projected cash after it: " + inr(sf.balance), "Short of your cushion by: " + inr(sf.shortBy)],
+      });
+    });
+    // Money set aside for planned spends leaves less free to use than the balance suggests (#221).
+    if (plannedShortfallsForHome.squeeze) {
+      const sq = plannedShortfallsForHome.squeeze;
+      const when = new Date(sq.date + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+      candidates.push({
+        id: null, score: 0.86, action: { label: "Open goals", act: "goals" }, inlineType: null, lane: LANES.ALERTS,
+        title: "Money you've set aside leaves less free to use around " + when,
+        body: inr(sq.reserved) + " of your " + inr(sq.balance) + " is set aside for planned spends then, leaving " + inr(sq.free) + " free, under your " + inr(cashBuffer) + " cushion.",
+        evidence: ["Projected balance: " + inr(sq.balance), "Set aside: " + inr(sq.reserved), "Free to use: " + inr(sq.free)],
+      });
+    }
+    // A full year behind an occasional spend (Travel, Shopping...): was it a normal year? Biggest first, one card at a time (#216).
+    yearlyQuestions(forecastStreamsForHome, yearlyAnswers, defaultInflationPct, todayStr).slice(0, 1).forEach((q) => {
+      candidates.push({
+        id: null, score: 0.8, action: { label: "Answer", act: null }, inlineType: "yearlyCheck", yearlyQ: q,
+        title: q.name + ": " + inr(q.total) + " in the last 12 months",
+        body: "Was that a normal year? Your answer sets what we plan for the next 12 months.", evidence: [],
+      });
+    });
     if (!cashBuffer && monthsOfHistoryForHome >= 1) {
       // Answered RIGHT HERE on Home (backlog #63), not by navigating away -
       // direct feedback that sending someone to another screen for a single
@@ -4843,8 +6476,8 @@ export default function BeingWealthyLedger() {
         }));
       }
     }
-    return candidates;
-  }, [knowledgeItemsForHome, monthsOfHistoryForHome, projectionForHome, cashToday, cashBuffer, hasCreditCard, accounts, todayStr, hasGoalSet, hasInvestments, goalsTrackingForHome, goals]);
+    return candidates.map((c) => ({ ...c, lane: laneOf(c), stance: stanceOf(c) }));
+  }, [plannedShortfallsForHome, freeCashForHome, freeCashSnoozeUntil, balanceAgeForHome, coverageForScreen, forecastStreamsForHome, yearlyAnswers, defaultInflationPct, knowledgeItemsForHome, monthsOfHistoryForHome, projectionForHome, cashToday, cashBuffer, hasCreditCard, accounts, todayStr, hasGoalSet, hasInvestments, goalsTrackingForHome, goals, profileQA, holdingSnapshots, otherInvestments, household, householdAnswered, priority, transactions, debtSchedules, chatThreads, coverForHome, idleSeriesForHome, emergencyCashForHome, threatsForHome, homeModel]);
 
   const homeFeed = useMemo(() => selectHomeFeed(homeCandidates), [homeCandidates]);
 
@@ -4858,37 +6491,39 @@ export default function BeingWealthyLedger() {
   // against them, and only ever contributes ONE fallback entry (there's
   // nothing to rank it against).
   const nextStepsBase = useMemo(() => {
-    if (monthsOfHistoryForHome < 3) return [{ title: "Add more months", body: "One month shows what happened. Two or three more let me tell which bills repeat and start forecasting.", cta: "Add more months", act: "addStatement" }];
-    let real = homeFeed.nextSteps.map((c) => ({ title: c.title, body: c.body, cta: c.action.label, act: c.action.act, evidence: c.evidence, id: c.id, inlineType: c.inlineType || null }));
+    if (monthsOfHistoryForHome < 3) return [{ title: "Add more months", body: "One month shows what happened. Two or three more let me tell which bills repeat and start forecasting.", cta: "Add more months", act: "addStatement", lane: LANES.QUESTIONS }];
+    let real = homeFeed.nextSteps.map((c) => ({ title: c.title, body: c.body, cta: c.action.label, act: c.action.act, evidence: c.evidence, id: c.id, inlineType: c.inlineType || null, profileQ: c.profileQ || null, staleAcct: c.staleAcct || null, fdMaturity: c.fdMaturity || null, yearlyQ: c.yearlyQ, freeCash: c.freeCash || null, familyQ: c.familyQ || null, nameQ: c.nameQ || null, lane: c.lane, stance: c.stance, learner: c.learner || null }));
     // Every "add an account" finding (cards, loans, investments, other bank accounts) becomes ONE card with one button, as in the demo's "Want to make the picture richer?".
     const isAcct = (r) => r.id && r.act === "addStatement" && knowledgeStore.items[r.id];
     const acct = real.filter(isAcct);
     if (acct.length) {
-      const LABEL = { creditCard: "Credit card", loan: "Loans", investment: "Investments", bankAccount: "Bank accounts" };
+      const LABEL = { creditCard: "Credit card", loan: "Loans", debtPayment: "Debt payments", investment: "Investments", bankAccount: "Bank accounts", insurance: "Insurance" };
       const by = {};
-      acct.forEach((r) => { const it = knowledgeStore.items[r.id]; const t = it.type; const g = by[t] || (by[t] = { n: 0, names: [] }); g.n += (it.evidence[0] && it.evidence[0].count) || 0; if (it.claim.title.startsWith(it.subject.name + ":")) g.names.push(it.subject.name); });
+      acct.forEach((r) => { const it = knowledgeStore.items[r.id]; const t = it.type; const g = by[t] || (by[t] = { n: 0, names: [] }); g.n += (it.evidence[0] && it.evidence[0].count) || 0; if (t === "insurance" || it.claim.title.startsWith(it.subject.name + ":")) g.names.push(it.subject.name); });
       const TEXT = {
         creditCard: (g) => "We noticed " + g.n + " card payment" + (g.n === 1 ? "" : "s") + (g.names.length ? " (" + [...new Set(g.names)].slice(0, 3).join(", ") + ")" : "") + ". Their statements would show what they paid for.",
         loan: (g) => "We noticed a loan EMI (" + g.n + " payments). The loan schedule shows what you still owe.",
+        debtPayment: (g) => "We noticed " + g.n + " debt payment" + (g.n === 1 ? "" : "s") + ", a loan EMI or a card bill. The loan summary or the card\u2019s statement shows what is still owed.",
         investment: (g) => "We noticed " + g.n + " payments to " + ([...new Set(g.names)].slice(0, 3).join(", ") || "investment platforms") + ". Your holdings show what they\u2019ve grown to.",
+        insurance: (g) => "We noticed " + g.n + " premium payment" + (g.n === 1 ? "" : "s") + " to " + ([...new Set(g.names)].slice(0, 3).join(", ") || "an insurer") + ". The policy shows the cover, when the premium is due and who is insured.",
         bankAccount: (g) => "We noticed " + g.n + " transfers to accounts that look like yours. Their statements make the transfers match up.",
       };
       const items = Object.keys(by).filter((t) => LABEL[t]).map((t) => ({ label: LABEL[t], text: TEXT[t](by[t]) }));
       const first = real.findIndex(isAcct);
-      const grouped = { id: acct[0].id, ids: acct.map((r) => r.id), title: "Want to make the picture richer?", body: "", items, cta: "Add another account", act: "addStatement", evidence: [] };
+      const grouped = { id: acct[0].id, ids: acct.map((r) => r.id), title: "Want to make the picture richer?", body: "", items, cta: "Add another account", act: "addStatement", evidence: [], lane: LANES.QUESTIONS };
       real = real.filter((r) => !isAcct(r));
       real.splice(Math.min(first, real.length), 0, grouped);
     }
     if (real.length > 0) return real;
-    if (!hasGoalSet) return [{ title: "Set a goal target", body: "A target lets me show whether you're on track, not just how much you've put in.", cta: "Set a target", act: "goals" }];
-    if (monthsOfHistoryForHome < 12) return [{ title: "Add earlier months", body: "A full year shows bills that come once or twice a year, and how spending changes with the seasons.", cta: "Add more months", act: "addStatement" }];
-    return [{ title: "You're all set", body: "Add each new statement when it arrives to keep everything fresh.", cta: null, act: null }];
+    if (!hasGoalSet) return [{ title: "Set a goal target", body: "A target lets me show whether you're on track, not just how much you've put in.", cta: "Set a target", act: "goals", lane: LANES.QUESTIONS }];
+    if (monthsOfHistoryForHome < 12) return [{ title: "Add earlier months", body: "A full year shows bills that come once or twice a year, and how spending changes with the seasons.", cta: "Add more months", act: "addStatement", lane: LANES.QUESTIONS }];
+    return [{ title: "You're all set", body: "Add each new statement when it arrives to keep everything fresh.", cta: null, act: null, lane: LANES.QUESTIONS }];
   }, [monthsOfHistoryForHome, homeFeed, hasGoalSet, knowledgeStore]);
   // Merchants filed in more than one way: shown on Review as their own view; Home just points to it.
-  const conflicts = useMemo(() => (isDemoActive() ? [] : computeConflicts(transactions, rules, knowledgeStore)), [transactions, rules, knowledgeStore]);
-  const nextStepsForHome = useMemo(() => (conflicts.length ? [{ title: conflicts.length + " conflict" + (conflicts.length === 1 ? "" : "s") + " to check", body: conflicts.length + " merchant" + (conflicts.length === 1 ? " is" : "s are") + " filed in more than one way. Look at them together and keep the one that is right.", cta: "Check conflicts", act: "conflicts" }, ...nextStepsBase.filter((x) => !(x.act === null && x.title === "You're all set"))] : nextStepsBase), [conflicts, nextStepsBase]);
+  const conflicts = useMemo(() => (isDemoActive() ? [] : computeConflicts(transactions, rules, knowledgeStore, merchantLinks)), [transactions, rules, knowledgeStore, merchantLinks]);
+  const nextStepsForHome = useMemo(() => (conflicts.length ? [{ title: conflicts.length + " conflict" + (conflicts.length === 1 ? "" : "s") + " to check", body: conflicts.length + " merchant" + (conflicts.length === 1 ? " is" : "s are") + " filed in more than one way. Look at them together and keep the one that is right.", cta: "Check conflicts", act: "conflicts", lane: LANES.QUESTIONS }, ...nextStepsBase.filter((x) => !(x.act === null && x.title === "You're all set"))] : nextStepsBase), [conflicts, nextStepsBase]);
 
-  const attentionItemsForHome = useMemo(() => homeFeed.attention.map((c) => ({ title: c.title, body: c.body, id: c.id, evidence: c.evidence, why: c.why })), [homeFeed]);
+  const attentionItemsForHome = useMemo(() => homeFeed.attention.map((c) => ({ title: c.title, body: c.body, id: c.id, evidence: c.evidence, why: c.why, lane: c.lane, stance: c.stance })), [homeFeed]);
 
   const lastTransactionDate = transactions.length ? transactions.reduce((max, t) => (t.date > max ? t.date : max), transactions[0].date) : null;
 
@@ -4959,10 +6594,20 @@ export default function BeingWealthyLedger() {
   // earlier version silently fell back to 0 for every account despite the
   // correct TOTAL, because that field never existed - found directly from a
   // real screenshot showing every account at Rs 0 while the total was right.
-  const cashTodayEvidence = useMemo(() => bankAccountsForHome.map((a) => {
-    const res = resolveAccountBalanceForPeriod(a, transactions, "2000-01-01", todayStr, "closing");
-    return `${a.nickname}: ${res.value === null ? "unverified" : inr(res.value)}`;
-  }), [bankAccountsForHome, transactions, todayStr]);
+  // The breakdown behind the cash tile, read from the same model answer as the tile
+  // itself so the parts and the total cannot drift (version 2 step V4, backlog 404).
+  // Every figure now names the day it is from, not only the carried-forward ones:
+  // a balance rolled forward over a month of transactions is still a figure as at
+  // the statement that started it (audit #185 - Kotak 28 Aug and AU 31 Jul were
+  // being added to a 30 Sep balance with nothing showing the age).
+  const cashTodayEvidence = useMemo(() => {
+    const byId = new Map(cashAsOfForHome.dated.map((r) => [r.accountId, r]));
+    return bankAccountsForHome.map((a) => {
+      const row = byId.get(a.id);
+      if (!row) return `${a.nickname}: unverified`;
+      return `${a.nickname}: ${inr(row.value)}${row.ageDays > 0 ? ` (as at ${row.asOf})` : ""}`;
+    });
+  }, [bankAccountsForHome, cashAsOfForHome]);
   const netWorthEvidenceForHome = useMemo(() => [
     `Bank cash: ${inr(netWorthForHome.bankTotal)}`,
     `Investments tracked: ${inr(netWorthForHome.marketTrackedValue + netWorthForHome.otherInvestmentsValue)}`,
@@ -4978,7 +6623,7 @@ export default function BeingWealthyLedger() {
       cardAnswersRef.current = info.answers || [];
       setDemoAnswers({ feeAns: info.feeAns, insAns: info.insAns, cardAnswers: info.answers || [] });
       const sliced = sliceDemoJourney(generateDemoData(), info.h, { feeAns: info.feeAns, insAns: info.insAns },
-        (rows, o) => labelStatementFull(rows, DEMO_JOURNEY_SOURCE.engine, info.answers || [], o));
+        (rows, o) => labelStatementFull(rows, DEMO_JOURNEY_SOURCE.engine, withPresetAnswers(rows, DEMO_JOURNEY_SOURCE.engine, info.answers || []), o));
       setTransactions(sliced.transactions); setAccounts(sliced.accounts);
       setHoldingSnapshots(sliced.holdingSnapshots); setDebtSchedules(sliced.debtSchedules);
       setOtherInvestments(sliced.otherInvestments); setGoals(sliced.goals);
@@ -4986,7 +6631,7 @@ export default function BeingWealthyLedger() {
     }
     if (info && !info.demo) { // own statement: the journey's answers become the person's rules and merchant groups
       const all = info.answers || [];
-      cardAnswersRef.current = all; setRealAnswers(all); saveState("cardAnswers", all);
+      cardAnswersRef.current = all; setRealAnswers(all);
       if (all.length) relabelLive(all, null);
       setRealJourney(null); setExperiencePreference("new");
     }
@@ -5004,7 +6649,7 @@ export default function BeingWealthyLedger() {
   const askFacts = (() => {
     if (!transactions.length) return null;
     const monthKeys = transactions.map((t) => t.date.slice(0, 7)).sort();
-    const g = goals[0] || null, snap = holdingSnapshots.length ? holdingSnapshots[holdingSnapshots.length - 1] : null;
+    const g = goals[0] || null;
     let goal = null;
     if (g) {
       const start = new Date(g.createdAt), now = new Date(todayStr);
@@ -5013,44 +6658,60 @@ export default function BeingWealthyLedger() {
       goal = { name: g.name, target: g.costToday, monthsLeft: Math.round(g.yearsToGoal * 12) - elapsed, sipPlannedMonthly: g.sipPlannedMonthly,
         targetDate: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][end.getUTCMonth()] + " " + end.getUTCFullYear() };
     }
-    return { aliases: merchantAliases, asOf: todayStr, cash: cashToday, cushion: cashBuffer, months: monthsOfHistoryForHome, firstMonth: monthKeys[0], lastMonth: monthKeys[monthKeys.length - 1],
-      lastTxnDate: lastTransactionDate, projection: projectionForHome, commitments: commitmentsForHome, transactions, accounts, goal, invested: snap ? snap.totalCurrentValue || 0 : 0 };
+    return { loanInterest: loanInterestForHome, loansNoSchedule: loanGapForHome, aliases: merchantAliases, asOf: todayStr, cash: cashToday, cushion: cashBuffer, months: monthsOfHistoryForHome, firstMonth: monthKeys[0], lastMonth: monthKeys[monthKeys.length - 1],
+      lastTxnDate: lastTransactionDate, projection: projectionForHome, commitments: commitmentsForHome, transactions: analysisRows, accounts, goal, invested: netWorthForHome.marketTrackedValue || 0,
+      // for the Ask packs (#176): what the app has learned, what the person told it, and the knowledge store's open items
+      netWorth: netWorthForHome, netWorthPrevious: computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInvestments, debtSchedules, store), debt: debtSummaryForHome,
+      holdings: accounts.filter((a) => a.type === "demat" || a.type === "mutualFund").map((a) => { const sn = holdingSnapshots.filter((x) => x.accountId === a.id).sort((x, y) => x.asOfDate.localeCompare(y.asOfDate)); const l = sn[sn.length - 1]; return l ? { id: a.id, institution: a.institution || null, names: (l.holdings || []).map((h) => h.instrumentName).filter(Boolean), account: a.nickname || a.id, asOf: l.asOfDate, invested: l.totalInvestedValue ?? null, current: l.totalCurrentValue ?? null, count: (l.holdings || []).length } : null; }).filter(Boolean),
+      goals: goals.map((g) => { const st = new Date(g.createdAt), nw = new Date(todayStr), el = (nw.getFullYear() - st.getFullYear()) * 12 + (nw.getMonth() - st.getMonth()), en = new Date(Date.UTC(st.getFullYear(), st.getMonth() + Math.round(g.yearsToGoal * 12), 1)); return { name: g.name, target: g.costToday, monthsLeft: Math.round(g.yearsToGoal * 12) - el, sipPlannedMonthly: g.sipPlannedMonthly, targetDate: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][en.getUTCMonth()] + " " + en.getUTCFullYear() }; }),
+      emergencyByAccount: emergencyFromGoals(goals, buildHoldingsIndex(accounts, holdingSnapshots)).byAccount,
+      retirementInflation: ((goals.find((g) => g.type === "retirement") || {}).inflationRate) ?? null,
+      amountBehaviors: amountBehaviorsForHome, profile: { household: householdEff, priorities, profileAt, householdAnswered, cardAnswers: realAnswers, profileQA }, knowledge: knowledgeStore };
   })();
   // A card answered from the Home deck: the same answer shape the onboarding cards produce, kept in one list so every
   // re-slice (Asha's story) re-labels with it. A "does this repeat?" card sets the school-fee / insurance answer instead.
   const cardAnswersRef = useRef([]);
+  useEffect(() => { if (!isDemoActive()) cardAnswersRef.current = realAnswers; }, [realAnswers]); // the book is the truth; the ref is for code that reads it in the same step it is changed
   // The engine's merchant groups (Sub Category 2) and learned rules from a labelling run, merged into what the person already has.
-  function mergeLabelOutputs(lab) {
-    setMerchantAliases((prev) => { // the person's own groups win: a merchant already in a group is not put into a second one
+  // The same two changes, as updates to hand to the store, so an import can write them in the same step as the statement (V5.2).
+  function labelOutputUpdates(lab) {
+    const updates = [{ list: "merchantAliases", update: (prev) => { // the person's own groups win: a merchant already in a group is not put into a second one
       const next = prev.map((a) => ({ ...a, variants: [...(a.variants || [])] })); const taken = new Set(next.flatMap((a) => a.variants));
       (lab.merchantAliases || []).forEach((al) => { const fresh = (al.variants || []).filter((v) => !taken.has(v)); fresh.forEach((v) => taken.add(v)); if (!fresh.length) return;
         const ex = next.find((a) => a.canonical === al.canonical); if (ex) ex.variants.push(...fresh); else next.push({ ...al, variants: fresh }); });
       return next;
-    });
-    if ((lab.rules || []).length) setRules((prev) => [...prev.filter((r) => !lab.rules.some((x) => x.id === r.id)), ...lab.rules]);
+    } }];
+    if ((lab.rules || []).length) { const at = new Date().toISOString(); updates.push({ list: "rules", update: (prev) => { const add = lab.rules.filter((x) => !isLibraryRule(x) || !prev.some((p) => p.id === x.id)); /* a library rule already in the book is left as it is: the person may have changed it */ return stampRules(prev, [...prev.filter((r) => !add.some((x) => x.id === r.id)), ...add], at); } }); }
+    return updates;
+  }
+  function mergeLabelOutputs(lab) {
+    for (const u of labelOutputUpdates(lab)) { if (u.list === "merchantAliases") setMerchantAliases(u.update); else setRulesRaw(u.update); }
   }
   // Own-statement path: re-label from the answers. `onlyKey` limits the rewrite to one merchant (a card answered from Home),
   // so edits made elsewhere in Review are not undone; the end of the journey rewrites everything the journey itself labelled.
   function relabelLive(answers, onlyKey) {
     const bankIds = new Set(accounts.filter((a) => a.type === "bank" || a.type === "creditCard").map((a) => a.id));
     const rows = transactions.filter((t) => bankIds.has(t.accountId)).map((t) => ({ id: t.id, accountId: t.accountId, date: t.date, description: t.description, amount: t.amount, direction: t.direction, ...(t.aiKey ? { aiKey: t.aiKey } : {}) }));
-    const lab = labelStatementFull(rows, liveEngine, answers, { linked: {}, cardAccounts: new Set(accounts.filter((a) => a.type === "creditCard").map((a) => a.id)) });
+    const lab = labelStatementFull(rows, liveEngine, answers, { linked: {}, ruleMatchFields: (pattern, rs) => matchFieldsFor(rules, null, pattern, rs), cardAccounts: new Set(accounts.filter((a) => a.type === "creditCard").map((a) => a.id)) });
     const byId = new Map(lab.transactions.map((t) => [t.id, t]));
     const keyOf = (t) => t.aiKey || DEMO_JOURNEY_SOURCE.engine.normalizeMerchant(stripHandle(t.description));
-    setTransactions((prev) => prev.map((t) => { const l = byId.get(t.id); if (!l || (onlyKey && keyOf(t) !== onlyKey)) return t;
+    setTransactions((prev) => prev.map((t) => { const l = byId.get(t.id); if (!l || t.handEdited || (onlyKey && keyOf(t) !== onlyKey)) return t;
       return { ...t, merchant: l.merchant, merchantLocked: true, labelSource: "engine", category: l.category, subCategory: l.subCategory, frequencyClass: l.frequencyClass, frequency: l.frequency || null, control: l.control }; }));
     mergeLabelOutputs(lab);
   }
   // Label a fresh import with the SAME engine labeller the demo runs (backlog #72): library + starter rules + sightings + the person's
   // earlier card answers. Earlier rows of the account are included so a merchant seen before keeps its pattern; only the new rows take labels.
   function labelImport(accountId, imported, batchId, isCard) {
-    const rawOf = (t) => ({ id: t.id, accountId: t.accountId, date: t.date, description: t.description, amount: t.amount, direction: t.direction, ...(t.aiKey ? { aiKey: t.aiKey } : {}) });
-    const lab = labelStatementFull([...transactions.filter((t) => t.accountId === accountId).map(rawOf), ...imported.map(rawOf)], liveEngine, cardAnswersRef.current, { linked: {}, batchId, cardAccounts: new Set(isCard || accounts.some((a) => a.id === accountId && a.type === "creditCard") ? [accountId] : []) });
+    const rawOf = (t) => ({ id: t.id, accountId: t.accountId, date: t.date, description: t.description, amount: t.amount, direction: t.direction, ...(t.aiKey ? { aiKey: t.aiKey } : {}), ...(t.parts ? { parts: t.parts } : {}) });
+    const importedIds = new Set(imported.map((t) => t.id)); // only a row of this statement makes a library rule: earlier rows keep what they have
+    const lab = labelStatementFull([...transactions.filter((t) => t.accountId === accountId).map(rawOf), ...imported.map(rawOf)], liveEngine, cardAnswersRef.current, { linked: {}, batchId, ruleMatchFields: (pattern, rs, madeLibraryRules) => matchFieldsFor(madeLibraryRules ? [{ matchMode: "contains" }] : rules, null, pattern, rs), libraryRule: (lib, r) => (!importedIds.has(r.id) || matchRule(matchText(r.description, r.parts), rules, true, r) ? null : libraryRuleFor(lib, r)), cardAccounts: new Set(isCard || accounts.some((a) => a.id === accountId && a.type === "creditCard") ? [accountId] : []) });
     const byId = new Map(lab.transactions.map((t) => [t.id, t]));
-    mergeLabelOutputs(lab);
-    return imported.map((t) => { const l = byId.get(t.id); return !l ? t : { ...t, merchant: l.merchant, merchantLocked: true, labelSource: "engine", category: l.category, subCategory: l.subCategory, frequencyClass: l.frequencyClass, frequency: l.frequency || null, control: l.control, purpose: l.purpose }; });
+    // Nothing is applied here: the labelled rows and what was learned go back to the import, which writes them with the statement.
+    return { learned: labelOutputUpdates(lab), rows: imported.map((t) => { const l = byId.get(t.id); return !l ? t : { ...t, merchant: l.merchant, merchantLocked: true, labelSource: "engine", category: l.category, subCategory: l.subCategory, frequencyClass: l.frequencyClass, frequency: l.frequency || null, control: l.control, purpose: l.purpose }; }) };
   }
   // The first statement a person ever adds starts the same reading -> sorted -> cards -> payoff journey the demo shows, on their own data.
+  // After every import the library review cards open by themselves once the rows are in (V5.3e 5b, backlog 579).
+  function onImportedRows(rows) { if (isDemoActive() || !rows || !rows.length) return; setLastImportIds(rows.map((r) => r.id)); setLibraryAfterImport(true); }
   function onFirstImport({ imported, periodStart, periodEnd, accountName, isCard }) { // a card's payments and refunds are not income, so they stay out of the journey
     if (isDemoActive() || transactions.length > 0) return;
     const months = (Number(periodEnd.slice(0, 4)) - Number(periodStart.slice(0, 4))) * 12 + Number(periodEnd.slice(5, 7)) - Number(periodStart.slice(5, 7)) + 1;
@@ -5070,7 +6731,8 @@ export default function BeingWealthyLedger() {
     const filled = {
       category: sim.category, subCategory: subOptions ? sim.subCategory || null : null, frequencyClass: sim.frequencyClass || null,
       frequency: freqOk ? sim.frequency || "Monthly" : null,
-      control: sim.category === "Expense" && sim.frequencyClass !== "One-Time" ? sim.control || null : null,
+      control: controlOf(sim.category, sim.frequencyClass, sim.category === "Expense" ? sim.necessity || null : null, sim.control || null),
+      ...(sim.category === "Expense" && sim.necessity ? { necessity: sim.necessity } : {}),
       purpose: sim.purpose || "Personal",
       linkedAccountId: linkableAccountTypesFor(sim.category, sim.subCategory).length > 0 && sim.linkedAccountId !== "__none__" ? sim.linkedAccountId || null : null,
     };
@@ -5092,22 +6754,137 @@ export default function BeingWealthyLedger() {
     const isRemarkCard = !!card.remarkCard && !!card.remarkKey;
     const existing = isRemarkCard ? rules.find((x) => x.scope === "remark" && x.remarkKey === card.remarkKey) : rules.find((x) => x.pattern.toLowerCase() === pattern);
     const ruleId = existing ? existing.id : uid("rule");
-    if (isRemarkCard) setRules((prev) => [...prev.filter((x) => x.id !== ruleId), { ...(existing || {}), id: ruleId, pattern: String(card.searchName || "").toLowerCase(), scope: "remark", remarkKey: card.remarkKey, ...filled, ...(sim.group && (sim.category === "Expense" || sim.category === "Income") ? { group: /^other$/i.test(sim.group) ? "Others" : sim.group } : {}), source: "learned", priority: 500 }]); // below the rules for a payee (1000+), above the starter rules
-    else if (pattern) setRules((prev) => [...prev.filter((x) => x.id !== ruleId), { ...(existing || {}), id: ruleId, pattern, ...filled, ...(sim.group && (sim.category === "Expense" || sim.category === "Income") ? { group: /^other$/i.test(sim.group) ? "Others" : sim.group } : {}), source: "learned", priority: pattern.length + 1000 }]);
+    if (isRemarkCard) setRules((prev) => [...prev.filter((x) => x.id !== ruleId), { ...(existing || {}), id: ruleId, pattern: String(card.searchName || "").toLowerCase(), scope: "remark", remarkKey: card.remarkKey, ...remarkFieldsFor(prev, existing), ...filled, ...(sim.group && (sim.category === "Expense" || sim.category === "Income") ? { group: /^other$/i.test(sim.group) ? "Others" : sim.group } : {}), source: "learned", priority: 500 }]); // below the rules for a payee (1000+), above the starter rules
+    else if (pattern) setRules((prev) => [...prev.filter((x) => x.id !== ruleId), { ...(existing || {}), id: ruleId, pattern, ...matchFieldsFor(prev, existing, pattern, transactions.filter((t) => ids.has(t.id))), ...filled, ...(sim.group && (sim.category === "Expense" || sim.category === "Income") ? { group: /^other$/i.test(sim.group) ? "Others" : sim.group } : {}), source: "learned", priority: pattern.length + 1000 }]);
     setTransactions((prev) => prev.map((t) => {
       if (!ids.has(t.id)) return t;
       const patch = {};
       Object.keys(filled).forEach((f) => { if ((t[f] === null || t[f] === undefined || t[f] === "") && filled[f] !== null) patch[f] = filled[f]; });
-      return { ...t, ...patch, ...(noAccount && !t.linkedAccountId ? (offer ? { noLinkedAccount: true } : { noLinkedAccount: true, pendingAccountName: pendingName }) : {}), ...(!noAccount && filled.linkedAccountId ? { noLinkedAccount: false } : {}), matchedRuleId: t.matchedRuleId || (pattern ? ruleId : null) };
+      return { ...t, ...patch, ...(patch.category ? { handEdited: true } : {}), ...(noAccount && !t.linkedAccountId ? (offer ? { noLinkedAccount: true } : { noLinkedAccount: true, pendingAccountName: pendingName }) : {}), ...(!noAccount && filled.linkedAccountId ? { noLinkedAccount: false } : {}), matchedRuleId: t.matchedRuleId || (pattern ? ruleId : null) };
     }));
   }
+  // "Is this a dividend?" answered (V5.3b.4a): the rows are filed as the person said, keep the company name they confirmed, and the payer's key follows the same filing next time.
+  function applyDividendCard(card, a) {
+    const filing = dividendFiling(a && a.choice);
+    if (!filing) return;
+    const ids = new Set(card.txnIds), rows = transactions.filter((t) => ids.has(t.id));
+    if (!rows.length) return;
+    setTransactions((prev) => applyDividendAnswer(prev, card.txnIds, a.choice, a.name));
+    const pattern = String(keyOfRow(rows[0]) || normalizeMerchant(rows[0].description) || "").toLowerCase(); // the rule's text is the row's Match key (backlog 620, step 3)
+    if (!pattern) return;
+    const existing = rules.find((x) => x.pattern.toLowerCase() === pattern && x.scope !== "remark"), ruleId = existing ? existing.id : uid("rule");
+    setRules((prev) => [...prev.filter((x) => x.id !== ruleId), { ...(existing || {}), id: ruleId, pattern, ...matchFieldsFor(prev, existing, pattern, rows), ...filing, purpose: "Personal", source: "learned", priority: pattern.length + 1000 }]);
+  }
+  // "Are these the same merchant or person?" answered (V5.3c): yes joins the names in one group (and files them all the same way when they were filed differently), no is remembered, later waits for new payments.
+  function answerCombineCard(card, a) {
+    const choice = a && a.choice;
+    if (choice === "Yes, same") {
+      const links = combineNames(merchantLinks, card.memberNames, a.name);
+      setMerchantLinks((prev) => combineNames(prev, card.memberNames, a.name));
+      let txns = transactions, rls = rules;
+      if (a.fields) {
+        const out = fileTogether(transactions, card.memberNames, a.fields);
+        if (out.changed) setTransactions(out.transactions);
+        if (out.ruleIds.length) setRules((prev) => prev.map((r) => (out.ruleIds.includes(r.id) ? { ...r, ...ruleFilingFields(a.fields) } : r)));
+        txns = out.transactions; rls = rules.map((r) => (out.ruleIds.includes(r.id) ? { ...r, ...ruleFilingFields(a.fields) } : r));
+      }
+      const hint = groupRuleHint(links, card.memberNames, txns, rls);
+      if (hint) showToast("Made one merchant." + hint);
+    } else if (choice === "No, different") setMerchantLinks((prev) => keepApart(prev, card.memberNames));
+    else if (choice === "Later") setMerchantLinks((prev) => askLater(prev, card.setKey, card.rowCount));
+  }
+  // "Is VI Vodafone Idea?" answered (V5.3d): yes makes the library rule for that exact name, either answer is remembered for the name.
+  function answerShortCard(card, a) {
+    const choice = a && a.choice;
+    if (choice !== "Yes, that is it" && choice !== "No, not this") return;
+    if (choice === "Yes, that is it") setRules((prev) => (prev.some((r) => r.id === card.rule.id) ? prev : [...prev, card.rule]));
+    setMerchantLinks((prev) => rememberShortName(prev, card, choice));
+  }
+  // "Is the library's filing right?" answered (V5.3e step 5b): the payee's rows and rule take the person's answer, so the card is not asked again.
+  function answerLibraryReviewCard(card, a) {
+    if (!a || a.choice !== "Confirm" || !a.fields) return;
+    const res = answerLibraryReview({ transactions, rules, card, fields: a.fields, opts: { newId: (p) => uid(p), matchFields: (prev, existing, pattern, rows) => matchFieldsFor(prev, existing, pattern, rows) } });
+    setTransactions(res.transactions); setRules(res.rules);
+    if (res.group) { // 580: the person set a group on the card: the merchant goes into it (it leaves a group it was in, because they chose this one)
+      const ids = new Set(card.txnIds), variants = [...new Set(transactions.filter((t) => ids.has(t.id)).map((t) => t.merchant || t.description))];
+      setMerchantAliases((prev) => fileMerchantGroup(prev, variants, res.group, (p) => uid(p)));
+    }
+  }
+  // "The library now files X differently" answered (backlog 620 step 5): Yes gives the rule the entry's filing, No keeps it; either way the rule takes the new library version.
+  function answerLibraryChangeCard(card, a) {
+    const choice = a && a.choice;
+    if (choice !== "Yes, use the new filing" && choice !== "No, keep mine") return;
+    setRulesRaw((prev) => answerLibraryChange(prev, MERCHANT_LIBRARY, card, choice, LIBRARY_VERSION));
+  }
+  // "The bank printed X. Name them that?" answered (backlog 624, step 5): Yes marks the payments to take the printed name and moves their rule's text; No is remembered.
+  function answerPrintedNameCard(card, a) {
+    const choice = a && a.choice;
+    const res = answerPrintedName(transactions, rules, merchantLinks, card, choice);
+    if (res.links === merchantLinks && res.transactions === transactions) return;
+    if (res.transactions !== transactions) setTransactions(res.transactions);
+    if (res.rules !== rules) setRulesRaw(() => res.rules);
+    setMerchantLinks(res.links);
+  }
+  // "Is this the same fund?" answered (backlog 632, V5.4a): Yes joins the two names (the new snapshot's line takes the old key, goals follow); No is remembered.
+  // "Did charges take these units?" answered (backlog 636, V5.4a step 2): Yes writes one expense on the account (filed under the offered group, or left for the ordinary card); No is remembered.
+  function answerChargeNameCard(card, a) {
+    const choice = a && a.choice;
+    const res = answerChargeCard(transactions, merchantAliases, merchantLinks, card, choice);
+    if (res.links === merchantLinks) return;
+    if (res.transactions !== transactions) setTransactions(res.transactions);
+    if (res.merchantAliases !== merchantAliases) setMerchantAliases(res.merchantAliases);
+    setMerchantLinks(res.links);
+  }
+  // "Are these your loan EMIs?" answered (backlog 679): Yes writes the schedule month each debit pays for on the debit (`emiPeriod`); No writes an empty one so they are not offered again.
+  // Backlog 704, reversed by 731 step 5: the lump-sum card. Yes writes a PENDING adjustment on the loan and its id on the bank row; a part-payment then applies PROVISIONALLY (the plan, the outstanding and net worth follow it, labelled). EMI plus a part-payment / a changed EMI / Neither, and the closing payment, are the same card. No marks the row answered.
+  function answerLoanLumpDeckCard(card, a) {
+    const choice = a && a.choice;
+    const r = answerLumpSumCard(storeRef.current, transactions, card, choice);
+    if (!r.ok) { showToast("That could not be noted: " + r.problems.join("; ")); return; }
+    if (r.store !== storeRef.current) { storeRef.current = r.store; setStore((st) => answerLumpSumCard(st, transactions, card, choice).store); }
+    if (r.transactions !== transactions) setTransactions(r.transactions);
+    if (r.store !== store) showToast("Noted, provisionally: the outstanding, the interest after it and your net worth now include it, until you share a newer loan summary. You can undo it on the Debt screen.");
+    else if (r.transactions !== transactions) showToast("Noted as a changed EMI. The plan keeps the EMI your last loan summary shows; share a newer loan summary to settle it.");
+  }
+  // 738/740: take back a part-payment or an additional disbursement the person confirmed. The adjustment goes, the bank row is marked answered so it is not asked again.
+  function undoLoanLumpAdjustment(adjustmentId) {
+    const r = undoLumpAdjustment(storeRef.current, transactions, adjustmentId);
+    if (!r.ok) { showToast("That could not be undone: " + r.problems.join("; ")); return; }
+    if (r.store !== storeRef.current) { storeRef.current = r.store; setStore((st) => undoLumpAdjustment(st, transactions, adjustmentId).store); }
+    if (r.transactions !== transactions) setTransactions(r.transactions);
+    if (r.store !== store) showToast("Undone. The outstanding and the plan go back to what your last loan summary says, and this payment will not be asked about again.");
+  }
+  function answerLoanEmiDeckCard(card, a) {
+    const next = answerLoanEmiCard(transactions, card, a && a.choice);
+    if (next !== transactions) setTransactions(next);
+  }
+  // The holdings cards for one account, asked right after its statement is imported (backlog 635); whatever is not answered stays on Home.
+  const importCardsFor = (accountId) => (!isDemoActive() && deckForHome ? deckForHome.cards.filter((c) => (c.fundName || c.charge) && c.accountId === accountId) : []);
+  function answerFundNameCard(card, a) {
+    const choice = a && a.choice;
+    const res = answerFundCard(holdingSnapshots, goals, merchantLinks, card, choice);
+    if (res.links === merchantLinks) return;
+    if (res.snapshots !== holdingSnapshots) setHoldingSnapshots(res.snapshots);
+    if (res.goals !== goals) setGoals(res.goals);
+    setMerchantLinks(res.links);
+  }
   function answerDeckCard(card, choice) {
+    if (!isDemoActive() && card.fundName) { answerFundNameCard(card, choice); return; }
+    if (!isDemoActive() && card.charge) { answerChargeNameCard(card, choice); return; }
+    if (!isDemoActive() && card.loanEmi) { answerLoanEmiDeckCard(card, choice); return; }
+    if (!isDemoActive() && card.loanLump) { answerLoanLumpDeckCard(card, choice); return; }
+    if (!isDemoActive() && card.printedName) { answerPrintedNameCard(card, choice); return; }
+    if (!isDemoActive() && card.libraryChange) { answerLibraryChangeCard(card, choice); return; }
+    if (!isDemoActive() && card.libraryReview) { answerLibraryReviewCard(card, choice); return; }
+    if (!isDemoActive() && card.short) { answerShortCard(card, choice); return; }
+    if (!isDemoActive() && card.merge) { answerCombineCard(card, choice); return; }
+    if (!isDemoActive() && card.dividend) { applyDividendCard(card, choice); return; }
     if (!isDemoActive() && card.spec) { applyMerchantAnswer(card, choice); return; }
     if (!isDemoActive()) {
       const key = card.repeat ? "repeat:" + card.key : card.key;
       const entry = card.repeat ? { key, label: choice, cadence: REPEAT_CADENCE[choice] || null } : { key, label: choice, patch: patchForAnswer(card, choice) };
       const next = [...cardAnswersRef.current.filter((a) => a.key !== key), entry];
-      cardAnswersRef.current = next; setRealAnswers(next); saveState("cardAnswers", next);
+      cardAnswersRef.current = next; setRealAnswers(next);
       relabelLive(next, card.key); return;
     }
     if (card.repeat) {
@@ -5122,7 +6899,7 @@ export default function BeingWealthyLedger() {
   async function applyDemoStory(patch) {
     const next = { ...demoStory, ...demoAnswers, ...patch };
     const sliced = sliceDemoJourney(generateDemoData(), next.h, next,
-      (rows, o) => labelStatementFull(rows, DEMO_JOURNEY_SOURCE.engine, next.cardAnswers || [], o));
+      (rows, o) => labelStatementFull(rows, DEMO_JOURNEY_SOURCE.engine, withPresetAnswers(rows, DEMO_JOURNEY_SOURCE.engine, next.cardAnswers || []), o));
     setTransactions(sliced.transactions); setAccounts(sliced.accounts);
     setHoldingSnapshots(sliced.holdingSnapshots); setDebtSchedules(sliced.debtSchedules);
     setOtherInvestments(sliced.otherInvestments); setGoals(sliced.goals);
@@ -5163,13 +6940,16 @@ export default function BeingWealthyLedger() {
         const accts = accounts.filter((a) => a.type === "bank");
         const commitments = computeRecurringCommitments(lab.transactions, accts, seedRules(), lab.merchantAliases);
         const streams = computeForecastStreams(lab.transactions, accts, commitments, lab.merchantAliases, jr.historyEnd.slice(0, 7));
-        const behaviours = computeAmountBehaviors(lab.transactions, lab.merchantAliases);
+        const behaviours = computeAmountBehaviors(lab.transactions, lab.merchantAliases, accts);
         const p = computeCashProjection(cashToday || 0, jr.historyEnd, 3, { commitments, amountBehaviors: behaviours, forecastStreams: streams, accounts: accts, cashBuffer: 0 });
         return { states: p.dailyStates, low: p.projectedMinimumCash, lowDate: p.projectedMinimumCashDate };
       } };
   }, [realJourney, accounts, cashToday]);
   // A person who already has data is never held on the welcome flow: it opens on their Home, and every way back to the front page offers it.
   const hasOwnData = !isDemoActive() && (transactions.length > 0 || accounts.length > 0);
+  // Whether a detail screen was opened from Explore, so its back button returns there.
+  const [hub, setHub] = useState(null);
+  const goTo = (id) => { if (view === "explore") setHub({ from: view, to: id }); else setHub(null); if (id === "review" && deckForHome && (deckForHome.needs ?? deckForHome.cards.length) > 0) setDeckOpen(true); else setView(id); };
   const goHome = () => { addForRef.current = null; setAddFor(null); setView(experience === "new" ? "home" : "dashboard"); };
   const onboardingElement = (
     <OnboardingFlow
@@ -5190,7 +6970,8 @@ export default function BeingWealthyLedger() {
 
   const homeScreenElement = (
     <HomeScreen
-      cashToday={cashToday} netWorth={netWorthForHome} debtSummary={debtSummaryForHome}
+      onGo={goTo}
+      cashToday={cashToday} netWorth={netWorthForHome} debtSummary={debtSummaryForHome} debtHome={debtForHome}
       goalsTracking={goalsTrackingForHome} goals={goals}
       projection={projectionForHome}
       lastTransactionDate={lastTransactionDate} todayStr={todayStr}
@@ -5198,15 +6979,18 @@ export default function BeingWealthyLedger() {
       uncategorizedCount={uncategorizedCount}
       monthsOfHistory={monthsOfHistoryForHome}
       cashBuffer={cashBuffer}
+      cover={coverForHome}
+      seeFigures={seeFiguresForHome} spendPartsData={spendPartsForHome} conflictCount={conflicts.length} debtKeys={debtKeysForHome}
       nextSteps={nextStepsForHome}
       attentionItems={attentionItemsForHome}
       helpMeUnderstandItems={helpMeUnderstandItemsForHome}
       establishedPatterns={establishedPatternsForHome} priority={priority}
-      askFacts={askFacts} deck={deckForHome ? { count: deckForHome.needs ?? deckForHome.cards.length } : null} onOpenDeck={() => setDeckOpen(true)} demoStory={demoStory} onDemoStory={applyDemoStory} onDemoStartOver={() => enterDemoMode()}
+      askFacts={askFacts} onAskAi={hasAiKey ? (q) => { setAskSeed({ q, id: Date.now() }); setView("ask"); } : undefined} deck={deckForHome ? { count: deckForHome.needs ?? deckForHome.cards.length, combines: deckForHome.combines || 0, shorts: deckForHome.shorts || 0, libraryReviews: deckForHome.libraryReviews || 0, libraryChanges: deckForHome.libraryChanges || 0, printedNames: deckForHome.printedNames || 0, fundNames: deckForHome.fundNames || 0, charges: deckForHome.charges || 0, lumpSums: deckForHome.lumpSums || 0, newerSummary: newerSummaryHome.length, newerSummaryLoanId: newerSummaryHome.length === 1 ? newerSummaryHome[0].accountId : null } : null} onOpenDeck={() => setDeckOpen(true)} onOpenLibraryDeck={() => setLibraryDeckOpen(true)} demoStory={demoStory} onDemoStory={applyDemoStory} onDemoStartOver={() => enterDemoMode()}
       hasGoalSet={hasGoalSet}
-      onDismissItem={dismissHomeKnowledgeItem} onSnoozeItem={snoozeHomeKnowledgeItem} onStepAct={onNextStepAct}
+      onDismissItem={dismissHomeKnowledgeItem} onSnoozeItem={snoozeHomeKnowledgeItem} onStepAct={onNextStepAct} onStaleAnswer={answerStaleAccount} onMaturityAnswer={answerFdMaturity} onYearlyAnswer={answerYearlyCheck} onFreeCashNotNow={snoozeFreeCash} balanceAge={balanceAgeForHome} coverageSummary={coverageForScreen.summary} coverageLines={coverageLinesForHome} onProfileAnswer={answerProfileQuestion} onProfileSkip={skipProfileQ} onProfileNever={neverProfileQ}
       onSetCashBuffer={setCashBuffer}
-      household={household} onSetHousehold={setHousehold}
+      homeLayout={homeLayout ? normaliseHomeLayout(homeLayout) : undefined} onSetHomeLayout={(next) => setHomeLayout(isStandardHomeLayout(next) ? undefined : next)} nwAssets={nwAssetsForHome} goalsTileInput={goalsTileInputForHome} investTileInput={investTileInputForHome} protectionInput={protectionInputForHome} actHistory={actHistory} actKnowledge={knowledgeStore.items} onActLog={logActHistory} onActUnlog={unlogActHistory} onReopenItem={reopenHomeKnowledgeItem} coverageRows={coverageForScreen.rows} plannedSpends={plannedSpendsForHome}
+      household={householdEff} onSetHousehold={setHousehold} onFamilyConfirm={confirmFamily} onFamilyRelation={familyRelation} onNameAnswer={answerName}
       onConfirmHousehold={() => setHouseholdAnswered(true)}
       onSetPriorities={setPriorities}
       cashTodayEvidence={cashTodayEvidence}
@@ -5214,7 +6998,7 @@ export default function BeingWealthyLedger() {
       lastBackupAt={lastBackupAt}
       autoBackupOn={!!autoBackupFolderName}
       onBackupNow={exportBackup}
-      setView={setView}
+      setView={setView} onOpenUploadFor={openUploadFor}
     />
   );
 
@@ -5235,6 +7019,24 @@ export default function BeingWealthyLedger() {
   // The welcome screen, onboarding questions and the demo journey are ONE chrome-free flow (no app nav),
   // matching the prototype. A second early return is safe here for the same reason as before (#59): it
   // sits after every hook in this component has already run.
+  // Backlog 759: the saved book is from a newer version of this app (or cannot be read). It is not opened, and because the app never becomes ready
+  // nothing is saved: the book stays exactly as it is on disk. Plain inline styles, because the app's own stylesheet is part of the screens not drawn here.
+  if (blockedStore) {
+    return (
+      <div data-testid="data-blocked" style={{ maxWidth: 560, margin: "12vh auto", padding: "24px 26px", border: "1px solid #b9a98a", borderRadius: 8, fontFamily: "Georgia, serif", lineHeight: 1.5, color: "#2b2b2b", background: "#faf7f0" }}>
+        <h2 style={{ margin: "0 0 12px", fontSize: 20 }}>{blockedStore.newer ? "This copy of the app is older than your data" : "This version of the app cannot read your saved data"}</h2>
+        <p style={{ margin: "0 0 10px" }}>
+          {blockedStore.newer
+            ? "Your data was saved by a newer version of Being Wealthy (data format " + blockedStore.from + "). This version reads up to format " + blockedStore.to + "."
+            : "Your saved data could not be read: " + blockedStore.reason + "."}
+        </p>
+        <p style={{ margin: "0 0 10px" }}><strong>Nothing has been changed or deleted.</strong> This version is not saving anything, so your data stays exactly as it is.</p>
+        <p style={{ margin: "0 0 16px" }}>{blockedStore.newer ? "Reload to get the newest version. If this message comes back, you are on an older copy of the app (an old bookmark or address): open the app from its current address." : "Reload to try again."}</p>
+        <button data-testid="data-blocked-reload" onClick={() => window.location.reload()} style={{ padding: "8px 16px", fontSize: 14, cursor: "pointer" }}>Reload the app</button>
+      </div>
+    );
+  }
+
   if (view === "landing") {
     // The statement chosen on the welcome flow is read by the same upload engine, hosted out of sight: the person only ever
     // sees the onboarding screens (real progress, password and key prompts, problems) - never the old Upload screen.
@@ -5248,7 +7050,8 @@ export default function BeingWealthyLedger() {
               transactions={transactions} setTransactions={setTransactions} showToast={showToast}
               holdingSnapshots={holdingSnapshots} setHoldingSnapshots={setHoldingSnapshots}
               debtSchedules={debtSchedules} setDebtSchedules={setDebtSchedules}
-              effectiveTier={effectiveTier} labelImport={labelImport} onFirstImport={onFirstImport} intake={intakeProp}
+              effectiveTier={effectiveTier} labelImport={labelImport} onFirstImport={onFirstImport} onImported={onImportedRows} intake={intakeProp} holderCheck={holderCheck} onHolderYes={holderYes} onHolderNo={holderNo} onHolderFiled={holderFiled}
+              commitStatement={commitStatement} commitHoldings={commitHoldings} findDuplicate={findDuplicate} importCardsFor={importCardsFor} onAnswerCard={answerDeckCard}
             />
           </div>
         )}
@@ -5561,6 +7364,9 @@ export default function BeingWealthyLedger() {
           font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em; background: var(--paper);
           border: 1px solid var(--line); color: var(--ink-soft); padding: 1px 6px; border-radius: 20px;
         }
+        .bw-head { position: relative; }
+        .bw-settings-pop { position: absolute; right: 0; top: calc(100% - 6px); z-index: 60; background: var(--card, #fff); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 230px; box-shadow: 0 8px 24px rgba(0,0,0,.14); }
+        .bw-settings-pop .bw-reset, .bw-settings-pop .bw-theme-toggle { text-align: left; justify-content: flex-start; }
         .bw-data-nav { display: flex; align-items: center; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
         .bw-data-nav-label {
           font-family: 'IBM Plex Mono', monospace; font-size: var(--label-size); text-transform: uppercase; letter-spacing: 0.05em;
@@ -5588,7 +7394,12 @@ export default function BeingWealthyLedger() {
             <div className="bw-tagline">See your money clearly.</div>
             <div className="bw-sub">Private, on this device only · every number stays local</div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          {experience === "new" && (
+            <button className="bw-reset" data-testid="settings-btn" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}><Settings size={12} /> Settings</button>
+          )}
+          <div className={experience === "new" ? "bw-settings-pop" : undefined} data-testid={experience === "new" ? "settings-menu" : undefined}
+            style={experience === "new" ? { display: menuOpen || confirmingReset ? "flex" : "none", flexDirection: "column", alignItems: "stretch", gap: 8 } : { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}
+            onClick={experience === "new" ? () => setMenuOpen(false) : undefined}>
             <button
               className="bw-reset"
               style={effectiveTier === "licensed" ? { borderColor: "var(--teal)", color: "var(--teal)" } : undefined}
@@ -5596,6 +7407,9 @@ export default function BeingWealthyLedger() {
               title={effectiveTier === "licensed" ? `Licensed \u00B7 ${licenseDaysRemaining} day${licenseDaysRemaining === 1 ? "" : "s"} remaining` : "You're on the Free plan"}
             >
               {effectiveTier === "licensed" ? `Licensed \u00B7 ${licenseDaysRemaining}d left` : "Free plan"}
+            </button>
+            <button className="bw-reset" data-testid="profile-open" onClick={() => setView("profile")} title="Everything the app knows about you, and your answers">
+              Your profile
             </button>
             <button className="bw-reset" onClick={() => setView("landing")} title="About Being Wealthy">
               About Us
@@ -5621,6 +7435,11 @@ export default function BeingWealthyLedger() {
             <button className="bw-reset" onClick={exportBackup} title="Download everything as one file">
               <Download size={12} /> Backup
             </button>
+            {ready && !isDemoActive() && transactions.some((t) => !t.aiRegime) && (
+              <button className="bw-reset" data-testid="ai-names-open" onClick={() => setShowAiNames(true)} title="Let Gemini read merchant names for your existing transactions (preview first)">
+                AI names
+              </button>
+            )}
             {autoBackupSupported && (
               autoBackupFolderName ? (
                 autoBackupError === "resume-needed" ? (
@@ -5643,11 +7462,16 @@ export default function BeingWealthyLedger() {
             <button className="bw-reset" onClick={() => importInputRef.current?.click()} title="Restore from a backup file">
               <Upload size={12} /> Restore
             </button>
+            {safetyInfo && (
+              <button className="bw-reset" data-testid="goback-open" onClick={() => setPendingGoBack(true)} title="Put your data back as it was before the last update, restore or going back. What is here now is kept in its place, so this can be undone.">
+                <RefreshCw size={12} /> Go back to earlier copy
+              </button>
+            )}
             {!confirmingReset ? (
               <button className="bw-reset" onClick={() => setConfirmingReset(true)}><RefreshCw size={12} /> Reset local data</button>
             ) : (
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5 }}>
-                <span style={{ color: "var(--rust)" }}>Clear transactions, accounts &amp; budgets? (Rules &amp; merchant groups stay.)</span>
+                <span style={{ color: "var(--rust)" }}>Clear transactions, accounts &amp; budgets? (Rules &amp; spending groups stay.)</span>
                 <button className="bw-reset" style={{ borderColor: "var(--rust)", color: "var(--rust)" }} onClick={resetAll}>Yes, clear it</button>
                 <button className="bw-reset" onClick={() => setConfirmingReset(false)}>Cancel</button>
               </div>
@@ -5655,7 +7479,22 @@ export default function BeingWealthyLedger() {
           </div>
         </div>
 
-        {!autoBackupFolderName && lastBackupAt && (Date.now() - lastBackupAt) > 7 * 24 * 60 * 60 * 1000 && (
+        {showAiNames && (
+          <AiNamesMigration transactions={transactions} merchantAliases={merchantAliases} displayName={displayName}
+            loadKey={() => loadState("geminiApiKey", "")} loadSaved={() => loadState("aiNamesProgress", {})} saveSaved={(v) => saveState("aiNamesProgress", v)} onBackup={exportBackup} onClose={() => setShowAiNames(false)}
+            onApply={(plan) => {
+              setTransactions((prev) => prev.map((t) => (plan.patches[t.id] ? { ...t, ...plan.patches[t.id] } : t)));
+              setMerchantAliases((prev) => prev.map((g) => (plan.aliasAdds[g.id] ? { ...g, variants: [...new Set([...g.variants, ...plan.aliasAdds[g.id]])] } : g)));
+              showToast(`${plan.summary.renamed} merchant names updated.`);
+            }} />
+            )}
+        {saveFailed && (
+          <div data-testid="save-failed" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "8px 12px", margin: "0 0 14px", border: "1px solid var(--rust)", borderRadius: 6, color: "var(--rust)" }}>
+            <span><AlertCircle size={13} style={{ verticalAlign: -2, marginRight: 6 }} />Your latest changes could not be saved: this browser's storage is full or blocked. They are kept only while this page stays open. Download a backup now so nothing is lost.</span>
+            <button className="bw-reset" onClick={exportBackup}>Back up now</button>
+          </div>
+        )}
+        {!isDemoActive() && !autoBackupFolderName && lastBackupAt && (Date.now() - lastBackupAt) > 7 * 24 * 60 * 60 * 1000 && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "8px 12px", margin: "0 0 14px", border: "1px solid var(--ochre)", borderRadius: 6 }}>
             <span>
               <AlertCircle size={13} color="var(--ochre)" style={{ verticalAlign: -2, marginRight: 6 }} />
@@ -5665,7 +7504,7 @@ export default function BeingWealthyLedger() {
             <button className="bw-reset" onClick={exportBackup}>Back up now</button>
           </div>
         )}
-        {!autoBackupFolderName && !lastBackupAt && ready && transactions.length > 0 && (
+        {!isDemoActive() && !autoBackupFolderName && !lastBackupAt && ready && transactions.length > 0 && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "8px 12px", margin: "0 0 14px", border: "1px solid var(--ochre)", borderRadius: 6 }}>
             <span><AlertCircle size={13} color="var(--ochre)" style={{ verticalAlign: -2, marginRight: 6 }} />You haven't backed up yet — everything here lives only in this browser.</span>
             <button className="bw-reset" onClick={exportBackup}>Back up now</button>
@@ -5679,11 +7518,48 @@ export default function BeingWealthyLedger() {
           </div>
         )}
 
+        {dataNotice && (
+          <div data-testid="data-notice" data-kind={dataNotice.kind} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "8px 12px", margin: "0 0 14px", border: "1px solid var(--ochre)", borderRadius: 6 }}>
+            <span>
+              {dataNotice.kind === "updated" && (<>
+                <strong>Your saved data was brought up to date.</strong> It was in an older data format (version {dataNotice.from}); this version of the app reads version {dataNotice.to}. Nothing was removed.
+                {dataNotice.kept ? " A copy of how it was is kept; \"Go back to earlier copy\" (" + (experience === "new" ? "under Settings" : "at the top") + ") puts it back." : " A copy of how it was could not be kept, because this browser's storage is full or blocked. Use Backup to save a file."}
+              </>)}
+              {dataNotice.kind === "restored" && (<>
+                <strong>Backup restored.</strong> It replaced what was in this browser.{dataNotice.kept ? " What was here before is kept, so you can undo this." : ""}
+              </>)}
+              {dataNotice.kind === "wentback" && (<>
+                <strong>You went back to the earlier copy.</strong>{dataNotice.kept ? " What was here before is kept, so you can undo this." : ""}
+              </>)}
+            </span>
+            <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+              {dataNotice.kept && dataNotice.kind !== "updated" && (
+                <button className="bw-reset" data-testid="data-notice-undo" onClick={goBackToSafetyCopy}>{dataNotice.kind === "restored" ? "Undo restore" : "Undo"}</button>
+              )}
+              <button className="bw-reset" data-testid="data-notice-ok" onClick={() => setDataNotice(null)}>OK</button>
+            </div>
+          </div>
+        )}
+
+        {pendingGoBack && safetyInfo && (
+          <div data-testid="goback-confirm" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "10px 14px", margin: "0 0 14px", border: "1px solid var(--rust)", borderRadius: 6 }}>
+            <span>
+              <strong>Go back to the copy kept before {WHY_WORDS[safetyInfo.why] || "the last change"}?</strong> It was kept on {new Date(safetyInfo.at).toLocaleString()}.
+              This puts your data back as it was then; anything you changed since is replaced. What is here now is kept in its place, so you can undo this.
+            </span>
+            <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+              <button className="bw-reset" style={{ borderColor: "var(--rust)", color: "var(--rust)" }} data-testid="goback-yes" onClick={goBackToSafetyCopy}>Yes, go back</button>
+              <button className="bw-reset" onClick={() => setPendingGoBack(false)}>Cancel</button>
+            </div>
+          </div>
+        )}
+
         {pendingImportFile && (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12, padding: "10px 14px", margin: "0 0 14px", border: "1px solid var(--rust)", borderRadius: 6, background: "rgba(156,74,52,0.08)" }}>
             <span>
               <strong>Restore this backup?</strong> Exported {pendingImportFile.exportedAt ? new Date(pendingImportFile.exportedAt).toLocaleString() : "at an unknown time"}.
               This replaces everything currently in this browser — transactions, rules, goals, chat history, all of it.
+              {bookHasContent(store, RECORD_COLLECTIONS) && (modelStorageRef.current && !isDemoActive() ? " What is here now is kept first, so you can undo this." : " This browser is not keeping a copy, so this cannot be undone.")}
             </span>
             <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
               <button className="bw-reset" style={{ borderColor: "var(--rust)", color: "var(--rust)" }} onClick={confirmImport}>Yes, restore</button>
@@ -5697,6 +7573,13 @@ export default function BeingWealthyLedger() {
           {SCREEN_INFO[view] && <span className="bw-screen-sub">{SCREEN_INFO[view].subtitle}</span>}
         </div>
 
+        {experience === "new" ? (
+          <div className="bw-pillars" data-testid="primary-nav">
+            <PillarButton id="home" icon={Home} label="Home" view={view} setView={setView} />
+            <PillarButton id="explore" icon={LineChartIcon} label="Explore" view={view} setView={setView} />
+            <PillarButton id="ask" icon={Lightbulb} label="Ask" view={view} setView={setView} />
+          </div>
+        ) : (<>
         <div className="bw-pillars">
           {/* Opt-in only (backlog #45): the new Home replaces Dashboard in the SAME
            *  nav slot only for someone who has explicitly switched experience -
@@ -5710,6 +7593,7 @@ export default function BeingWealthyLedger() {
           <PillarButton id="networth" icon={Landmark} label="Net Worth" view={view} setView={setView} />
           <PillarButton id="investments" icon={TrendingUp} label="Investments" view={view} setView={setView} />
           <PillarButton id="debt" icon={TrendingDown} label="Debt" view={view} setView={setView} />
+          <PillarButton id="protection" icon={Shield} label="Protection" view={view} setView={setView} />
           <PillarButton id="goals" icon={Flag} label="Goals" view={view} setView={setView} />
           <PillarButton id="analyst" icon={Lightbulb} label="Analyst" view={view} setView={setView} />
           <PillarButton id="cfo" icon={Target} label="Money Coach" view={view} setView={setView} />
@@ -5722,7 +7606,13 @@ export default function BeingWealthyLedger() {
           <TabButton id="rules" icon={FileText} label="Rules" tab={view} setTab={setView} />
           <TabButton id="accounts" icon={Wallet} label="Accounts" tab={view} setTab={setView} />
           <TabButton id="recurring" icon={Repeat} label="Recurring" tab={view} setTab={setView} />
+          <TabButton id="coverage" icon={Eye} label="Coverage" tab={view} setTab={setView} />
         </div>
+
+        </>)}
+        {experience === "new" && view !== "home" && view !== "ask" && view !== "landing" && view !== "explore" && (
+          <button className="bw-reset" data-testid="back-home" style={{ marginBottom: 10 }} onClick={() => setView(hub && hub.to === view ? hub.from : "home")}>&larr; {hub && hub.to === view ? (hub.from === "yourdata" ? "Your data" : "Explore") : "Home"}</button>
+        )}
 
         <div className="bw-panel">
           {view === "upload" && (
@@ -5735,30 +7625,35 @@ export default function BeingWealthyLedger() {
               debtSchedules={debtSchedules} setDebtSchedules={setDebtSchedules}
               effectiveTier={effectiveTier}
               initialFile={droppedFile} onInitialFileConsumed={() => setDroppedFile(null)}
-              labelImport={labelImport} onFirstImport={onFirstImport}
+              uploadFor={uploadFor} onUploadForDone={() => { const r = uploadFor && uploadFor.returnTo; setUploadFor(null); if (r && r !== "upload") setView(r); }}
+              labelImport={labelImport} onFirstImport={onFirstImport} onImported={onImportedRows} holderCheck={holderCheck} onHolderYes={holderYes} onHolderNo={holderNo} onHolderFiled={holderFiled}
+              commitStatement={commitStatement} commitHoldings={commitHoldings} findDuplicate={findDuplicate} importCardsFor={importCardsFor} onAnswerCard={answerDeckCard}
+              onOtherInvestmentRead={(d) => { setOtherInvestmentDraft(d); setView("investments"); }} loanSummaryHost={loanSummaryHost} loanStatementHost={loanStatementHost}
             />
           )}
           {view === "review" && (
-            <ReviewTab
+            <ReviewTab loanControl={loanControl} tieSchedules={tieSchedules} coverageOf={(id, m) => modelSelectors.coverageOfMonth(homeModel, id, m)} model={homeModel}
               transactions={transactions} setTransactions={setTransactions}
               rules={rules} setRules={setRules}
               accounts={accounts}
-              merchantAliases={merchantAliases} setMerchantAliases={setMerchantAliases}
+              merchantAliases={merchantAliases} setMerchantAliases={setMerchantAliases} setMerchantLinks={setMerchantLinks}
               showToast={showToast}
               onGoToUpload={() => setView("upload")}
               deckCount={deckForHome ? (deckForHome.needs ?? deckForHome.cards.length) : 0} repeatCount={deckForHome ? deckForHome.repeats || 0 : 0} onOpenDeck={() => setDeckOpen(true)}
               holdingSnapshots={holdingSnapshots}
               debtSchedules={debtSchedules}
               presetSearch={reviewPreset} onPresetUsed={() => setReviewPreset(null)}
-              conflicts={conflicts} onAcceptConflict={(key, sig) => setKnowledgeStore((p) => acceptConflict(p, key, sig))}
+              conflicts={conflicts} merchantLinks={merchantLinks} matchKeys={matchKeys} onAcceptConflict={(key, sig) => setKnowledgeStore((p) => acceptConflict(p, key, sig))}
               presetMode={reviewMode} onModeUsed={() => setReviewMode(null)}
+              onOpenAudit={setAuditTxnId}
             />
           )}
           {view === "rules" && (
             <RulesTab
-              rules={rules} setRules={setRules} transactions={transactions} onReapplyRules={reapplyRules}
+              rules={rules} setRules={setRules} transactions={transactions} setTransactions={setTransactions} onReapplyRules={reapplyRules}
               merchantAliases={merchantAliases} setMerchantAliases={setMerchantAliases} accounts={accounts}
-              showToast={showToast}
+              showToast={showToast} merchantLinks={merchantLinks} setMerchantLinks={setMerchantLinks}
+              suggestionCount={deckForHome ? (deckForHome.combines || 0) : 0} onOpenDeck={() => setDeckOpen(true)}
             />
           )}
           {view === "accounts" && (
@@ -5768,28 +7663,31 @@ export default function BeingWealthyLedger() {
               holdingSnapshots={holdingSnapshots} setHoldingSnapshots={setHoldingSnapshots}
               debtSchedules={debtSchedules} setDebtSchedules={setDebtSchedules}
               otherInvestments={otherInvestments} setOtherInvestments={setOtherInvestments}
-              showToast={showToast} effectiveTier={effectiveTier}
+              showToast={showToast} effectiveTier={effectiveTier} setRules={setRules}
             />
           )}
+          {view === "coverage" && <CoverageScreen view={coverageForScreen} today={todayStr} onAction={answerCoverage} onSetLimit={setCoverageLimit} />}
           {view === "recurring" && (
-            <RecurringCommitmentsPanel transactions={transactions} accounts={accounts} rules={rules} merchantAliases={merchantAliases} />
+            <RecurringCommitmentsPanel transactions={analysisRows} accounts={accounts} rules={rules} merchantAliases={merchantAliases} />
           )}
           {view === "dashboard" && (
             <DashboardOverview
-              transactions={transactions} accounts={accounts} budgets={budgets} merchantAliases={merchantAliases}
+              transactions={analysisRows} accounts={accounts} budgets={budgets} merchantAliases={merchantAliases}
               holdingSnapshots={holdingSnapshots} otherInvestments={otherInvestments} debtSchedules={debtSchedules}
-              goals={goals} onGoToView={setView}
+              goals={goals} onGoToView={setView} model={homeModel}
             />
           )}
           {view === "home" && homeScreenElement}
+          {(view === "explore") && React.cloneElement(homeScreenElement, { hub: view })}
           {deckOpen && deckForHome && <ReviewDeck cards={deckForHome.cards} onAnswer={answerDeckCard} onClose={() => setDeckOpen(false)} onSeeAll={() => { setDeckOpen(false); setView("review"); }} onSeeMerchant={(c) => { setDeckOpen(false); setReviewPreset(c.searchName || c.name); setView("review"); }} />}
+          {libraryDeckOpen && deckForHome && <ReviewDeck cards={deckForHome.cards.filter((c) => c.libraryReview)} onAnswer={answerDeckCard} onClose={() => setLibraryDeckOpen(false)} onSeeMerchant={(c) => { setLibraryDeckOpen(false); setReviewPreset(c.payee || c.name); setView("review"); }} />}
           {view === "cashflow" && (
-            <CashFlowOverview
-              transactions={transactions} setTransactions={setTransactions}
+            <CashFlowOverview pendingRepeatIds={pendingRepeatIdsForHome}
+              transactions={analysisRows} analysisTransactions={analysisRows} setTransactions={setTransactions}
               accounts={accounts} budgets={budgets} setBudgets={setBudgets}
-              cashBuffer={cashBuffer} setCashBuffer={setCashBuffer}
+              cashBuffer={cashBuffer} setCashBuffer={setCashBuffer} yearlyAnswers={yearlyAnswers}
               merchantAliases={merchantAliases} rules={rules}
-              goals={goals} holdingSnapshots={holdingSnapshots}
+              goals={goals} holdingSnapshots={holdingSnapshots} debtSchedules={debtSchedules}
               onGoToUpload={() => setView("upload")}
               onGoToReview={() => setView("review")}
               onGoToCFO={() => setView("cfo")}
@@ -5800,33 +7698,56 @@ export default function BeingWealthyLedger() {
               accounts={accounts} holdingSnapshots={holdingSnapshots}
               otherInvestments={otherInvestments}
               debtSchedules={debtSchedules}
-              onGoToView={setView}
+              transactions={transactions}
+              onGoToView={setView} model={homeModel}
             />
           )}
           {view === "investments" && (
             <InvestmentsOverview
               accounts={accounts} setAccounts={setAccounts} holdingSnapshots={holdingSnapshots}
-              otherInvestments={otherInvestments} setOtherInvestments={setOtherInvestments}
+              otherInvestments={otherInvestments} setOtherInvestments={setOtherInvestments} transactions={transactions}
               onGoToUpload={() => setView("upload")}
               effectiveTier={effectiveTier} showToast={showToast}
+              draft={otherInvestmentDraft} onDraftTaken={() => setOtherInvestmentDraft(null)}
             />
           )}
+          {view === "profile" && profileScreenData && (
+            <ProfileScreen view={profileScreenData} household={household}
+              handlers={{ onAnswer: answerProfileQuestion, onRemove: removeProfileQ, onNameAnswer: answerName, onFamilyConfirm: confirmFamily, onFamilyRelation: familyRelation, onSetHousehold: setHousehold, onConfirmHousehold: () => setHouseholdAnswered(true), onSetPriorities: setPriorities, onSetCashBuffer: setCashBuffer }} />
+          )}
+          {view === "protection" && (
+            <ProtectionScreen accounts={accounts} answers={profileQA.answers} onGoToUpload={() => setView("upload")} holdingSnapshots={holdingSnapshots} onLinkFund={(pid, fid) => setAccounts((prev) => confirmFundLink(prev, pid, fid))} onRefuseFund={(pid, fid) => setAccounts((prev) => refuseFundLink(prev, pid, fid))} onUnlinkFund={(pid) => setAccounts((prev) => unlinkFund(prev, pid))} />
+          )}
           {view === "debt" && (
-            <DebtOverview
+            <DebtOverview onUndoLumpAdjustment={undoLoanLumpAdjustment} onOpenDebtControl={() => { setReviewMode("debtControl"); setView("review"); }} tieSchedules={tieSchedules}
               accounts={accounts} debtSchedules={debtSchedules}
               onGoToUpload={() => setView("upload")}
+              onOpenUpload={(o) => openUploadFor({ returnTo: "debt", ...o })} debtSeen={debtSeenForScreen} onDismissSeen={dismissHomeKnowledgeItem}
+              transactions={transactions} coverageOf={(id, m) => modelSelectors.coverageOfMonth(homeModel, id, m)} onOpenAudit={setAuditTxnId} model={homeModel}
             />
           )}
           {view === "goals" && (
             <GoalsOverview
               goals={goals} setGoals={setGoals}
-              accounts={accounts} holdingSnapshots={holdingSnapshots} transactions={transactions}
-              effectiveTier={effectiveTier}
+              accounts={accounts} holdingSnapshots={holdingSnapshots} otherInvestments={otherInvestments} transactions={transactions}
+              spendGroups={spendGroupsForGoals} plannedChecks={plannedShortfallsForHome.shortfalls}
+              effectiveTier={effectiveTier} seed={goalSeed} onSeedUsed={() => setGoalSeed(null)}
+              profileAge={profileAgeOf({ answers: profileQA.answers, asOf: todayStr })} profileRetireAge={profileRetirementAgeOf({ answers: profileQA.answers })}
+            />
+          )}
+          {view === "ask" && (
+            <AskScreen
+              transactions={analysisRows} accounts={accounts} holdingSnapshots={holdingSnapshots} goals={goals}
+              merchantAliases={merchantAliases}
+              chatThreads={chatThreads} setChatThreads={setChatThreads}
+              savedPrompts={savedPrompts} setSavedPrompts={setSavedPrompts}
+              effectiveTier={effectiveTier} showToast={showToast}
+              askFacts={askFacts} loanInterest={loanInterestForHome} netWorth={netWorthForHome} todayStr={todayStr} seed={askSeed} onSeedUsed={() => setAskSeed(null)}
             />
           )}
           {view === "analyst" && (
             <PersonaChatScreen
-              persona="analyst"
+              persona="analyst" loanInterest={loanInterestForHome}
               transactions={transactions} accounts={accounts} holdingSnapshots={holdingSnapshots} goals={goals}
               merchantAliases={merchantAliases}
               chatThreads={chatThreads} setChatThreads={setChatThreads}
@@ -5836,7 +7757,7 @@ export default function BeingWealthyLedger() {
           )}
           {view === "cfo" && (
             <PersonaChatScreen
-              persona="cfo"
+              persona="cfo" loanInterest={loanInterestForHome}
               transactions={transactions} accounts={accounts} holdingSnapshots={holdingSnapshots} goals={goals}
               merchantAliases={merchantAliases}
               chatThreads={chatThreads} setChatThreads={setChatThreads}
@@ -5848,6 +7769,12 @@ export default function BeingWealthyLedger() {
       </div>
 
       {toast && <div className="bw-toast"><Check size={14} /> {toast}</div>}
+      {auditTxnId && (() => {
+        const t = (transactions || []).find((x) => x.id === auditTxnId);
+        const canTie = t && t.category === "Transfer" && t.subCategory === "Debt Payment" && t.linkedAccountId && typeof t.emiPeriod === "string"; // only a debit already answered, tied or "not an EMI" (an unanswered one is asked on Home)
+        const tie = canTie ? { choices: tieChoices({ schedules: tieSchedules, transactions, txn: t }), onChange: (period) => { setTransactions((prev) => retieDebit(prev, tieSchedules, t.id, period)); showToast(period ? `Now pays for ${monthName(period)} on the schedule.` : "Marked as not an EMI."); } } : null;
+        return t ? <TransactionAuditDrawer audit={buildTxnAudit(t, { accounts, schedules: tieSchedules, transactions, matchKeys, groupOf: (x) => groupOfRow(x, groupMap), rules, changes: store.changes })} onClose={() => setAuditTxnId(null)} tie={tie && tie.choices.length ? tie : null} /> : null;
+      })()}
       {tutorialActive && (
         <TutorialOverlay
           step={tutorialStep} totalSteps={TUTORIAL_STEPS.length}
@@ -5918,7 +7845,10 @@ const SCREEN_INFO = {
   networth: { name: "Net Worth", subtitle: "Everything you own, minus everything you owe" },
   investments: { name: "Investments", subtitle: "Where your money is growing" },
   debt: { name: "Debt", subtitle: "Something you owe" },
+  protection: { name: "Protection", subtitle: "Your insurance policies, as printed" },
+  profile: { name: "Your profile", subtitle: "What the app has learned about you, and what it still wants to ask" },
   goals: { name: "Goals", subtitle: "What you're saving toward" },
+  ask: { name: "Ask about your money", subtitle: "Explain what happened, or help you decide" },
   analyst: { name: "Analyst", subtitle: "Ask questions about your money" },
   cfo: { name: "Money Coach", subtitle: "CFO-level insight, in plain language" },
   upload: { name: "Upload", subtitle: "Add a bank or card statement" },
@@ -5926,6 +7856,7 @@ const SCREEN_INFO = {
   rules: { name: "Rules", subtitle: "How transactions get sorted automatically" },
   accounts: { name: "Accounts", subtitle: "Your linked banks & cards" },
   recurring: { name: "Recurring", subtitle: "Bills and income that repeat" },
+  coverage: { name: "Coverage", subtitle: "What the app sees for each account, and where it has gaps" },
 };
 
 function PillarButton({ id, icon: Icon, label, view, setView, soon, subtitle }) {
@@ -6260,7 +8191,7 @@ function RecurringCommitmentsPanel({ transactions, accounts, rules, merchantAlia
   // same commitmentGroupKey computeAmountBehaviors groups by, so no reconstruction
   // needed - every Recurring commitment here is guaranteed a match, since Recurring
   // is a strict subset of what computeAmountBehaviors processes (Recurring+Irregular).
-  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases), [transactions, merchantAliases]);
+  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases, accounts), [transactions, merchantAliases, accounts]);
   const todayISO = new Date().toISOString().slice(0, 10);
   const [expanded, setExpanded] = useState(new Set());
 
@@ -6339,7 +8270,7 @@ function RecurringCommitmentsPanel({ transactions, accounts, rules, merchantAlia
         <td style={{ fontSize: 11, color: "var(--ink-soft)", fontFamily: "'IBM Plex Mono', monospace" }}>{c.rawMerchant || "—"}</td>
         <td style={{ fontSize: 11.5 }}>{c.alias || <span style={{ color: "var(--line)" }}>—</span>}</td>
         <td>
-          <span className="bw-pill" style={{ background: PALETTE[pillClass(c.category, c.subCategory, "Recurring")] || "#999" }}>
+          <span className="bw-pill" style={{ background: PALETTE[pillClass(c.category, c.subCategory, "Recurring", c.necessity)] || "#999" }}>
             {c.category}{c.subCategory ? ` / ${c.subCategory}` : ""}
           </span>
         </td>
@@ -6404,11 +8335,132 @@ function RecurringCommitmentsPanel({ transactions, accounts, rules, merchantAlia
   );
 }
 
-function AccountsHistoryPanel({ accounts, setAccounts, transactions, setTransactions, holdingSnapshots, setHoldingSnapshots, debtSchedules, setDebtSchedules, otherInvestments, setOtherInvestments, showToast, effectiveTier }) {
+/** A number shown masked, with an eye to show the whole of it. What is shown is the
+ *  caller's to hold: it goes back to masked whenever the caller's view closes (V5.2a). */
+function MaskedNumber({ value, shown, onToggle, label, testId }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+      <span data-testid={"id-value-" + testId} style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 12.5, letterSpacing: "0.02em" }}>{shown ? value : maskForDisplay(value)}</span>
+      <button type="button" className="bw-btn ghost small" data-testid={"id-eye-" + testId} style={{ padding: "2px 6px" }}
+        aria-label={(shown ? "Hide " : "Show ") + label} title={(shown ? "Hide " : "Show the whole ") + label.toLowerCase()} onClick={onToggle}>
+        {shown ? <EyeOff size={13} /> : <Eye size={13} />}
+      </button>
+    </span>
+  );
+}
+
+/** The numbers a statement printed, shown on a review step masked, each with its own eye (V5.2b).
+ *  `found` is { kind: text }. Looks only; nothing is saved from here. */
+function ReadNumbers({ found }) {
+  const [shown, setShown] = useState({});
+  const kinds = Object.keys(found || {}).filter((k) => IDENTIFIER_LABELS[k]);
+  if (!kinds.length) return null;
+  return (
+    <div data-testid="read-numbers" style={{ marginBottom: 10 }}>
+      {kinds.map((k) => (
+        <div key={k} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5, color: "var(--ink-soft)", marginBottom: 2 }}>
+          <span>{IDENTIFIER_LABELS[k]} on this statement</span>
+          <MaskedNumber value={found[k]} shown={!!shown[k]} label={IDENTIFIER_LABELS[k]} testId={"read-" + k} onToggle={() => setShown((v) => ({ ...v, [k]: !v[k] }))} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A policy's number, read from the policy where it is kept (V5.2a). Nothing is copied onto the account. */
+function policyNumberOf(account) {
+  const f = (account && account.policy && account.policy.fields) || {};
+  return { value: f.policyNumber && f.policyNumber.value ? String(f.policyNumber.value) : "", last4: last4Of(account && account.policy) };
+}
+
+/** The account's own numbers: shown masked with an eye, typed, corrected or removed. A change is
+ *  saved only when Save is pressed (V5.2a, backlog 441). Closing the row masks everything again. */
+function AccountDetailsRow({ account, colSpan, setAccounts, showToast }) {
+  const [shown, setShown] = useState({});
+  const [editing, setEditing] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [problem, setProblem] = useState("");
+  const held = account.identifiers || {};
+  const kinds = identifierKindsFor(account.type, held);
+
+  function startEdit(kind) { setEditing(kind); setDraft(held[kind] || ""); setProblem(""); }
+  function save(kind) {
+    const clean = cleanIdentifierFor(kind, draft);
+    if (!clean) {
+      setProblem(kind === "ifsc"
+        ? "An IFSC is four letters, a zero, then six letters or digits."
+        : "That does not look like a number. It needs at least four digits; letters and the usual masking marks (X, *, -, spaces) are fine.");
+      return;
+    }
+    setAccounts((prev) => prev.map((a) => (a.id === account.id ? { ...a, identifiers: { ...(a.identifiers || {}), [kind]: clean } } : a)));
+    setShown((v) => ({ ...v, [kind]: false })); setEditing(null); setProblem("");
+    showToast(`${IDENTIFIER_LABELS[kind]} saved for ${account.nickname}.`);
+  }
+  function remove(kind) {
+    setAccounts((prev) => prev.map((a) => {
+      if (a.id !== account.id) return a;
+      const next = { ...(a.identifiers || {}) }; delete next[kind];
+      return { ...a, identifiers: Object.keys(next).length ? next : undefined };
+    }));
+    setEditing(null); setProblem("");
+    showToast(`${IDENTIFIER_LABELS[kind]} removed from ${account.nickname}.`);
+  }
+
+  return (
+    <tr data-testid={"account-details-row-" + account.id}>
+      <td colSpan={colSpan} style={{ background: "var(--card)", padding: "10px 14px" }}>
+        {account.type === "insurance" ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }} data-testid="policy-details-number">
+            <span style={{ width: 190, fontSize: 12, color: "var(--ink-soft)" }}>Policy number</span>
+            {(() => { const n = policyNumberOf(account); return n.value || n.last4 ? <PolicyNumber value={n.value} last4={n.last4} /> : <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>Not read from the policy</span>; })()}
+          </div>
+        ) : kinds.length === 0 ? (
+          <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>There are no numbers to keep for this kind of account yet.</div>
+        ) : (
+          <div style={{ display: "grid", gap: 8 }}>
+            {kinds.map((k) => (
+              <div key={k} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <span style={{ width: 190, fontSize: 12, color: "var(--ink-soft)" }}>{IDENTIFIER_LABELS[k]}</span>
+                {editing === k ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <input type="text" className="bw-select-inline" data-testid={"id-input-" + k} autoFocus value={draft} style={{ width: 230 }}
+                      onChange={(e) => { setDraft(e.target.value); setProblem(""); }} />
+                    <button type="button" className="bw-btn small" data-testid={"id-save-" + k} onClick={() => save(k)}><Check size={12} /> Save</button>
+                    <button type="button" className="bw-btn ghost small" onClick={() => { setEditing(null); setProblem(""); }}>Cancel</button>
+                    {held[k] && <button type="button" className="bw-btn ghost small" data-testid={"id-remove-" + k} onClick={() => remove(k)}>Remove</button>}
+                    {problem && <span data-testid="id-problem" style={{ fontSize: 11, color: "var(--rust)", flexBasis: "100%" }}>{problem}</span>}
+                  </span>
+                ) : held[k] ? (
+                  <>
+                    <MaskedNumber value={held[k]} shown={!!shown[k]} label={IDENTIFIER_LABELS[k]} testId={k} onToggle={() => setShown((v) => ({ ...v, [k]: !v[k] }))} />
+                    <button type="button" className="bw-btn ghost small" data-testid={"id-edit-" + k} onClick={() => startEdit(k)}><Pencil size={12} /> Change</button>
+                  </>
+                ) : (
+                  <>
+                    <span style={{ fontSize: 12, color: "var(--ink-soft)" }}>Not recorded</span>
+                    <button type="button" className="bw-btn ghost small" data-testid={"id-edit-" + k} onClick={() => startEdit(k)}><Plus size={12} /> Add</button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div style={{ fontSize: 10.5, color: "var(--ink-soft)", marginTop: 10 }}>
+          {account.type === "insurance"
+            ? "Kept with the policy, as the policy document printed it, and shown here from there. Shown masked until you press the eye. Included, in full, in the file Backup downloads."
+            : "Kept on this device, as the statement printed it or as you type it. Shown masked until you press the eye, and masked again when you close this. Included, in full, in the file Backup downloads."}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function AccountsHistoryPanel({ accounts, setAccounts, transactions, setTransactions, holdingSnapshots, setHoldingSnapshots, debtSchedules, setDebtSchedules, otherInvestments, setOtherInvestments, showToast, effectiveTier, setRules }) {
   const [showUploadHistory, setShowUploadHistory] = useState(true);
   const [confirmingDeleteBatch, setConfirmingDeleteBatch] = useState(null);
   const [confirmingDeleteSnapshot, setConfirmingDeleteSnapshot] = useState(null);
   const [confirmingDeleteAccount, setConfirmingDeleteAccount] = useState(null);
+  const [detailsOpenId, setDetailsOpenId] = useState(null); // one account's numbers open at a time
 
   /** Counts everything that would be removed with an account, so the confirmation can
    *  say exactly what's about to be lost rather than a generic warning. */
@@ -6427,11 +8479,13 @@ function AccountsHistoryPanel({ accounts, setAccounts, transactions, setTransact
    *  only ever populate one or two of these arrays. Irreversible; the confirmation UI
    *  is what protects against this being triggered by accident. */
   function deleteAccount(account) {
-    setTransactions((prev) => prev.filter((t) => t.accountId !== account.id));
-    setHoldingSnapshots((prev) => prev.filter((s) => s.accountId !== account.id));
-    setDebtSchedules((prev) => prev.filter((s) => s.accountId !== account.id));
-    setOtherInvestments((prev) => prev.filter((e) => e.accountId !== account.id));
-    setAccounts((prev) => prev.filter((a) => a.id !== account.id));
+    // src/review/reviewOps.js: each list loses the account's own records, and what other records said about it (a transfer linked to it, a rule naming it) is cleared.
+    setTransactions((prev) => deleteAccountLists({ transactions: prev }, account.id).transactions);
+    setHoldingSnapshots((prev) => deleteAccountLists({ holdingSnapshots: prev }, account.id).holdingSnapshots);
+    setDebtSchedules((prev) => deleteAccountLists({ debtSchedules: prev }, account.id).debtSchedules);
+    setOtherInvestments((prev) => deleteAccountLists({ otherInvestments: prev }, account.id).otherInvestments);
+    if (setRules) setRules((prev) => deleteAccountLists({ rules: prev }, account.id).rules);
+    setAccounts((prev) => deleteAccountLists({ accounts: prev }, account.id).accounts);
     setConfirmingDeleteAccount(null);
     showToast(`Deleted "${account.nickname}" and everything imported into it.`);
   }
@@ -6442,20 +8496,8 @@ function AccountsHistoryPanel({ accounts, setAccounts, transactions, setTransact
  *  deleted transactions (a matched transfer) has that link cleared, rather than being
  *  left pointing at an id that no longer exists. */
 function deleteUploadBatch(accountId, batchId) {
-    setTransactions((prev) => {
-      const deletedIds = new Set(prev.filter((t) => t.importBatchId === batchId).map((t) => t.id));
-      return prev
-        .filter((t) => t.importBatchId !== batchId)
-        .map((t) => (t.linkedTransactionId && deletedIds.has(t.linkedTransactionId) ? { ...t, linkedTransactionId: null } : t));
-    });
-    setAccounts((prev) => prev.map((a) => {
-      if (a.id !== accountId) return a;
-      return {
-        ...a,
-        balanceHistory: (a.balanceHistory || []).filter((h) => h.importBatchId !== batchId),
-        uploadHistory: (a.uploadHistory || []).filter((h) => h.batchId !== batchId),
-      };
-    }));
+    setTransactions((prev) => deleteBatchLists({ transactions: prev }, accountId, batchId).transactions); // src/review/reviewOps.js, the code that was here
+    setAccounts((prev) => deleteBatchLists({ accounts: prev }, accountId, batchId).accounts);
     showToast("Deleted that import. Rules are untouched — re-importing will re-categorize automatically.");
   }
 
@@ -6528,7 +8570,7 @@ function deleteHoldingSnapshot(accountId, snapshotId) {
   }
 
   const allUploadHistory = accounts
-    .filter((a) => a.type !== "demat" && a.type !== "mutualFund")
+    .filter((a) => a.type !== "demat" && a.type !== "mutualFund" && a.type !== "insurance") // a policy has no statement periods; it is listed under Protection
     .flatMap((a) => (a.uploadHistory || []).map((h) => ({ ...h, accountId: a.id, accountNickname: a.nickname, accountIsCC: a.type === "creditCard" })))
     .sort((a, b) => b.importedAt - a.importedAt);
 
@@ -6547,7 +8589,7 @@ function deleteHoldingSnapshot(accountId, snapshotId) {
       <p className="bw-lead">Every account you've created, and everything you've imported into it — review, confirm parsed balances, or delete an import.</p>
 
       <div className="bw-section-label" style={{ marginTop: 0 }}>Accounts</div>
-      {effectiveTier === "free" && ["bank", "creditCard", "debt", "investment"].some((b) => accounts.filter((a) => accountBucket(a.type) === b).length > bucketLimit(b)) && (
+      {effectiveTier === "free" && ["bank", "creditCard", "debt", "investment", "insurance"].some((b) => accounts.filter((a) => accountBucket(a.type) === b && isOpen(a)).length > bucketLimit(b)) && (
         <p style={{ fontSize: 12, color: "var(--ink-soft)", margin: "0 0 10px" }}>
           Where you have more accounts than the Free plan allows in a group, tick which ones stay active right in the Status
           column below — the rest remain fully visible but won't accept new imports. Switch anytime, no cooldown.
@@ -6556,7 +8598,7 @@ function deleteHoldingSnapshot(accountId, snapshotId) {
       <table className="bw-table">
         <thead>
           <tr>
-            <th>Nickname</th><th>Institution</th><th>Type</th><th style={{ textAlign: "right" }}>Transactions</th>
+            <th>Nickname</th><th>Institution</th><th>Type</th><th>Number</th><th style={{ textAlign: "right" }}>Transactions</th>
             {effectiveTier === "free" && <th>Status</th>}
             <th></th>
           </tr>
@@ -6564,14 +8606,24 @@ function deleteHoldingSnapshot(accountId, snapshotId) {
         <tbody>
           {accounts.map((a) => {
             const bucket = accountBucket(a.type);
-            const bucketCount = bucket ? accounts.filter((acc) => accountBucket(acc.type) === bucket).length : 0;
+            const bucketCount = bucket ? accounts.filter((acc) => accountBucket(acc.type) === bucket && isOpen(acc)).length : 0;
             const overLimit = bucket && bucketCount > bucketLimit(bucket);
             const isActive = !bucket || canImportIntoAccount(accounts, effectiveTier, a.id);
             return (
-              <tr key={a.id}>
-                <td>{a.nickname}</td>
+              <React.Fragment key={a.id}>
+              <tr>
+                <td>
+                  {a.nickname}
+                  {!isOpen(a) && <span className="bw-pill" data-testid="closed-pill" style={{ marginLeft: 8, background: "var(--line)", color: "var(--ink-soft)" }}>Closed{a.closedOn ? " " + a.closedOn : ""}</span>}
+                </td>
                 <td>{a.institution}</td>
                 <td style={{ color: "var(--ink-soft)" }}>{ACCOUNT_TYPE_LABELS[a.type] || a.type || "—"}</td>
+                <td data-testid={"account-number-" + a.id} style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 12, color: "var(--ink-soft)" }}>
+                  {(() => {
+                    if (a.type === "insurance") { const n = policyNumberOf(a); return n.value ? hiddenNumber(n.value) : n.last4 ? "ending " + n.last4 : "—"; }
+                    const k = identifierKeyFor(a.type); const v = k && a.identifiers && a.identifiers[k]; return v ? maskForDisplay(v) : "—";
+                  })()}
+                </td>
                 <td style={{ textAlign: "right" }}>{transactions.filter((t) => t.accountId === a.id).length}</td>
                 {effectiveTier === "free" && (
                   <td>
@@ -6610,12 +8662,25 @@ function deleteHoldingSnapshot(accountId, snapshotId) {
                       </div>
                     );
                   })() : (
-                    <button className="bw-btn ghost small" onClick={() => setConfirmingDeleteAccount(a.id)}>
-                      <Trash2 size={12} /> Delete
-                    </button>
+                    <>
+                      <button className="bw-btn ghost small" data-testid={"account-details-" + a.id} style={{ marginRight: 6 }} onClick={() => setDetailsOpenId((cur) => (cur === a.id ? null : a.id))}>
+                        {detailsOpenId === a.id ? <ChevronUp size={12} /> : <ChevronRight size={12} />} Details
+                      </button>
+                      <button className="bw-btn ghost small" onClick={() => setConfirmingDeleteAccount(a.id)}>
+                        <Trash2 size={12} /> Delete
+                      </button>
+                    </>
+                  )}
+                  {!isOpen(a) && confirmingDeleteAccount !== a.id && (
+                    <button className="bw-btn ghost small" data-testid="reopen-account" style={{ marginLeft: 6 }} onClick={() => {
+                      if (!canReopenAccount(accounts, effectiveTier, a.id)) { showToast(`You're at your Free plan limit of ${bucketLimit(accountBucket(a.type))} open ${BUCKET_LABELS[accountBucket(a.type)]} account${bucketLimit(accountBucket(a.type)) === 1 ? "" : "s"}. Close another one first, or upgrade for unlimited accounts.`); return; }
+                      setAccounts((prev) => reopenAccount(prev, a.id)); showToast(a.nickname + " is open again.");
+                    }}>Reopen</button>
                   )}
                 </td>
               </tr>
+              {detailsOpenId === a.id && <AccountDetailsRow account={a} colSpan={effectiveTier === "free" ? 7 : 6} setAccounts={setAccounts} showToast={showToast} />}
+              </React.Fragment>
             );
           })}
         </tbody>
@@ -6755,7 +8820,10 @@ function deleteHoldingSnapshot(accountId, snapshotId) {
  *  Whichever path a statement takes, it ends at the same shared finalize step:
  *  resolve which account it belongs to, dedupe against already-imported transactions,
  *  auto-categorize via existing rules, and commit. */
-function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions, showToast, holdingSnapshots, setHoldingSnapshots, debtSchedules, setDebtSchedules, effectiveTier, initialFile, onInitialFileConsumed, labelImport, onFirstImport, intake }) {
+/** 746: the kind of loan document the Upload screen was opened for, against the kind the file was identified as. */
+const UPLOAD_KIND_WORDS = { summary: "a loan summary", statement: "a loan statement", schedule: "a loan schedule" };
+const uploadKindOf = (category) => (category === "loan_account_summary" ? "summary" : category === "loan_account_statement" ? "statement" : category === "debt_schedule" ? "schedule" : null);
+function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions, showToast, holdingSnapshots, setHoldingSnapshots, debtSchedules, setDebtSchedules, effectiveTier, initialFile, onInitialFileConsumed, labelImport, onFirstImport, onImported, intake, holderCheck, onHolderYes, onHolderNo, onHolderFiled, commitStatement, commitHoldings, findDuplicate, importCardsFor, onAnswerCard, onOtherInvestmentRead, loanSummaryHost, loanStatementHost, uploadFor, onUploadForDone }) {
   const [source, setSource] = useState("csv"); // csv | paste | llmpdf
   // Unified upload — one dropzone, Stage 1 classification routes to whichever flow
   // below actually handles the file. showManualTabs is the escape hatch: if
@@ -6763,6 +8831,13 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
   // rather than being stuck.
   const [unifiedClassifying, setUnifiedClassifying] = useState(false);
   const [unifiedError, setUnifiedError] = useState(null);
+  const [policyFile, setPolicyFile] = useState(null); // #247: a classified policy waiting to be read
+  const [loanStatementFile, setLoanStatementFile] = useState(null); // backlog 697: a classified loan account statement waiting for its review step
+  const [loanSummaryFile, setLoanSummaryFile] = useState(null); // backlog 701: a classified loan account summary waiting for its review step
+  const [holderAsk, setHolderAsk] = useState(null); // A5: a statement waiting on whose name it is in
+  const [holderNote, setHolderNote] = useState("");
+  const [routeAsk, setRouteAsk] = useState(null); // backlog 658: a file the app is not sure about, waiting for the market / other / neither answer
+  const [otherReading, setOtherReading] = useState(null); // an other-investment file being named and read (stage: "second-look" | "reading")
   const [unifiedResult, setUnifiedResult] = useState(null);
   const [showManualTabs, setShowManualTabs] = useState(false);
   const [investmentInitialFile, setInvestmentInitialFile] = useState(null);
@@ -6861,6 +8936,10 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
   const [wrongPassword, setWrongPassword] = useState(false);
   const fileInputRef = useRef(null);
   const llmFileInputRef = useRef(null);
+  // V5.2a: a statement whose number does not fit its account asks first. numberAsk is the question being shown; numberOkRef says the person has answered yes.
+  const [numberAsk, setNumberAsk] = useState(null);
+  const numberOkRef = useRef(false);
+  const [reviewShown, setReviewShown] = useState({}); // which of the review step's numbers have the eye pressed
 
   // API key lives in its own storage slot, separate from financial data — "Reset local
   // data" clears transactions/rules/etc. but deliberately leaves this alone, since it's
@@ -6886,8 +8965,12 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
   }
 
   /* ---- shared finalize step: resolve account, dedupe, auto-categorize, commit. ---- */
-  function importTransactionList(list, closingBalanceOverride, openingBalanceOverride, extractedPeriod, parsedBalances) {
+  // `extractedPeriod` also carries the account number the statement printed (accountIdentifier), so every reset of it clears the number too.
+  // `extra` carries { fileName, openingState, closingState } ("derived" where the app worked the figure out; otherwise left unrecorded, backlog 444).
+  function importTransactionList(list, closingBalanceOverride, openingBalanceOverride, extractedPeriod, parsedBalances, extra) {
     let account = accounts.find((a) => a.institution === institution && a.nickname === (nickname || institution));
+    const numberConfirmed = numberOkRef.current; numberOkRef.current = false; // a yes answers one attempt only
+    setNumberAsk(null);
 
     const validRows = list.filter((r) => r.date && r.description && r.amount && isLikelyValidDate(r.date));
     if (validRows.length === 0) { showToast("No valid transaction rows found."); return null; }
@@ -6902,7 +8985,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     // statement date)? If so, reject the whole batch outright — don't attempt partial
     // per-transaction matching, which is unreliable for AI-extracted text specifically.
     if (account) {
-      const dup = findDuplicatePeriodUpload(account, { periodStart, periodEnd, extractedPeriodStart, extractedPeriodEnd, statementDate });
+      const dup = findDuplicate(account.id, { periodStart, periodEnd, extractedPeriodStart, extractedPeriodEnd, statementDate });
       if (dup) {
         showToast(
           `Already imported: ${account.nickname}'s statement for ${dup.periodStart} to ${dup.periodEnd} ` +
@@ -6929,12 +9012,17 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       return { rejected: true, tierLimited: true };
     }
 
+    // Does the number the statement printed fit this account? Asked before anything is saved (V5.2a, backlog 441). Not asked in the silent onboarding intake.
+    const numberCheck = intake ? null : checkStatementAccount(accounts, account || null, accountType, extractedPeriod && extractedPeriod.accountIdentifier);
+    if (numberCheck && !numberConfirmed) {
+      setNumberAsk({ source: extra && extra.source, forKey: `${selectedAccountId}|${institution}|${nickname}|${accountType}`, text: accountCheckQuestion(numberCheck, account ? account.nickname : (nickname || institution)) });
+      return { rejected: true, asking: true };
+    }
+
+    // A new account, or a changed type, is written by the same single step as the statement (below), so a refused statement leaves no account behind.
     if (!account) {
       account = { id: uid("acc"), institution, nickname: nickname || institution, type: accountType, uploadHistory: [] };
-      setAccounts((prev) => [...prev, account]);
     } else if (account.type !== accountType) {
-      const acctId = account.id;
-      setAccounts((prev) => prev.map((a) => (a.id === acctId ? { ...a, type: accountType } : a)));
       account = { ...account, type: accountType };
     }
 
@@ -6953,11 +9041,11 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     // The AI name becomes the key only while EVERY transaction already held was read the same way (a new user, or data already migrated);
     // otherwise it is recorded as the display name only and the existing keys, rules and groups are left alone (#160).
     const useAiKeys = transactions.every((t) => t.aiRegime); // every row held so far was imported under this rule (aiRegime marks it)
-    validRows.forEach(({ date, description, amount, direction, aiMerchant, counterpartyType }) => {
+    validRows.forEach(({ date, description, amount, direction, aiMerchant, counterpartyType, incomeKind, displayName: aiDisplayName, parts }) => {
       const aiKey = useAiKeys && aiMerchant ? aiKeyFor(aiMerchant, description) : null;
       const key = `${account.id}|${date}|${description}|${amount}`;
       if (existingKeys.has(key)) return; // secondary safety net — the period check above is the primary gate
-      const rule = matchRule(description, rules);
+      const rule = matchRule(matchText(description, parts), rules, true, { description, aiMerchant, aiKey, parts: parts && parts.parts }); // the sender's own name and phone never take part in matching
       imported.push({
         id: uid("txn"), accountId: account.id, importBatchId: batchId,
         date, description, merchant: aiKey ? displayName(aiKey) : normalizeMerchant(description),
@@ -6969,60 +9057,54 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
         frequency: rule ? (rule.frequency || null) : null,
         purpose: rule ? (rule.purpose || "Personal") : "Personal",
         matchedRuleId: rule ? rule.id : null,
-        ...(aiMerchant ? { aiMerchant } : {}), ...(aiKey ? { aiKey } : {}), ...(useAiKeys ? { aiRegime: true } : {}), ...(counterpartyType ? { counterpartyType } : {}),
+        ...(aiMerchant ? { aiMerchant } : {}), ...(aiKey ? { aiKey } : {}), ...(useAiKeys ? { aiRegime: true } : {}), ...(counterpartyType ? { counterpartyType } : {}), ...(incomeKind ? { aiIncomeKind: incomeKind } : {}), ...(aiDisplayName ? { aiDisplayName } : {}),
+        ...(parts ? { parts: parts.parts, partsCut: parts.cutShort, partsDropped: parts.dropped, partsRead: true } : {}),
       });
     });
     if (imported.length === 0) { showToast("No new transactions found in this batch."); return null; }
-    // The SAME engine labeller the demo runs (backlog #72); App owns the answers and the merchant groups it produces.
-    if (labelImport) imported.splice(0, imported.length, ...labelImport(account.id, imported, batchId, account.type === "creditCard"));
-    setTransactions((prev) => [...prev, ...imported]);
+    // The SAME engine labeller the demo runs (backlog #72). It hands back the labelled rows and the groups and rules it learned;
+    // they are written together with the statement, in one step (V5.2).
+    let learned;
+    imported.splice(0, imported.length, ...withDividendRemarks(imported).transactions); // a dividend line's printed tag becomes a readable remark (V5.3b.4a, backlog 493)
+    if (labelImport) { const lab = labelImport(account.id, imported, batchId, account.type === "creditCard"); imported.splice(0, imported.length, ...lab.rows); learned = lab.learned; }
+    // The number the statement printed, kept under the kind of number this account has (a bank account number, a card number ...).
+    const idKey = identifierKeyFor(account.type), idText = cleanIdentifier(extractedPeriod && extractedPeriod.accountIdentifier);
+    // Every number the statement printed that this kind of account can hold (V5.2b): the main number, and an IFSC or customer id where printed.
+    const readIds = {};
+    if (idKey && idText) readIds[idKey] = idText;
+    for (const [k, v] of Object.entries((extractedPeriod && extractedPeriod.otherIdentifiers) || {})) {
+      const clean = v && identifierKindsFor(account.type).includes(k) ? cleanIdentifierFor(k, v) : null;
+      if (clean) readIds[k] = clean;
+    }
+    const done = commitStatement({
+      account: { id: account.id, institution: account.institution, nickname: account.nickname, type: account.type },
+      rows: imported,
+      statement: {
+        batchId, importedAt: Date.now(), fileName: extra && extra.fileName ? extra.fileName : undefined,
+        periodStart, periodEnd, transactionCount: imported.length, extractedPeriodStart, extractedPeriodEnd, statementDate,
+        // Always recorded, regardless of trust: a figure that was read or worked out still shows in the upload history for reference.
+        parsedBalances: { opening: parsedBalances?.opening ?? null, closing: parsedBalances?.closing ?? null },
+        opening: openingBalanceOverride, closing: closingBalanceOverride,
+        openingState: extra && extra.openingState, closingState: extra && extra.closingState,
+        identifiers: Object.keys(readIds).length && !numberCheck ? readIds : undefined, // numbers from a statement the person was asked about and imported anyway are not recorded
+      },
+      learned,
+    });
+    if (!done.ok) {
+      showToast(`This statement was not imported, and nothing was saved: ${done.problems.slice(0, 3).join("; ")}${done.problems.length > 3 ? ` (and ${done.problems.length - 3} more)` : ""}.`);
+      return { rejected: true, refused: done.problems };
+    }
+    if (onImported) onImported(imported); // the library cards come up after this import (backlog 579)
     if (onFirstImport) onFirstImport({ imported, periodStart, periodEnd, accountName: account.nickname, isCard: account.type === "creditCard" });
     if (intake && intake.onStatus) intake.onStatus({ stage: "imported", count: imported.length, accountName: account.nickname });
-
-    const hasClosing = typeof closingBalanceOverride === "number" && !Number.isNaN(closingBalanceOverride);
-    const hasOpening = typeof openingBalanceOverride === "number" && !Number.isNaN(openingBalanceOverride);
-    const acctId = account.id;
-    // Opening is dated the day before the batch's earliest transaction — "the balance
-    // as of right before this statement's activity began" — so a period selector
-    // looking for "balance as of the day before period start" can actually resolve it,
-    // even on the very first import an account ever gets.
-    const dayBeforeEarliest = (() => {
-      const d = new Date(periodStart);
-      d.setDate(d.getDate() - 1);
-      return d.toISOString().slice(0, 10);
-    })();
-    setAccounts((prev) => prev.map((a) => {
-      if (a.id !== acctId) return a;
-      let balanceHistory = (a.balanceHistory || []).map((h) => (h.asOfDate ? h : { ...h, asOfDate: h.date }));
-      if (hasOpening) {
-        balanceHistory = balanceHistory.filter((h) => h.asOfDate !== dayBeforeEarliest);
-        balanceHistory.push({ asOfDate: dayBeforeEarliest, balance: openingBalanceOverride, importBatchId: batchId });
-      }
-      if (hasClosing) {
-        balanceHistory = balanceHistory.filter((h) => h.asOfDate !== periodEnd);
-        balanceHistory.push({ asOfDate: periodEnd, balance: closingBalanceOverride, importBatchId: batchId });
-      }
-      balanceHistory.sort((x, y) => x.asOfDate.localeCompare(y.asOfDate));
-      const uploadHistory = [...(a.uploadHistory || []), {
-        batchId, importedAt: Date.now(), periodStart, periodEnd, transactionCount: imported.length,
-        extractedPeriodStart, extractedPeriodEnd, statementDate,
-        // Always recorded, regardless of trust — e.g. an opening balance that had to be
-        // derived (no explicit label found) and whose reconciliation didn't quite clear
-        // the bar still shows up HERE for reference, even though it won't feed the
-        // dashboard equation. Otherwise a value that was genuinely read/derived from the
-        // statement just vanishes with no trace once trust logic declines to use it.
-        parsedOpeningBalance: parsedBalances?.opening ?? null,
-        parsedClosingBalance: parsedBalances?.closing ?? null,
-        parsedOpeningTrusted: hasOpening,
-        parsedClosingTrusted: hasClosing,
-      }];
-      return {
-        ...a,
-        lastKnownBalance: hasClosing ? closingBalanceOverride : a.lastKnownBalance,
-        balanceHistory, uploadHistory,
-      };
-    }));
-    showToast(`Imported ${imported.length} transactions into ${account.nickname} (${periodStart} to ${periodEnd}).`);
+    // After an import: say when it brought names that may be the same merchant (V5.3d, backlog 521). It only adds to the message; the cards are on Home and in Review.
+    let sameNote = "";
+    try {
+      const cd = { findLibrary: (name, dir) => findLibraryEntry(name, dir, true), core: (n) => merchantCore(n), title: titleCase, accounts, fmtDate: fmtDay, fmtMoney: fmtRupees };
+      const more = newCombineSets(transactions, imported, merchantLinks, cd);
+      if (more > 0) sameNote = ` ${more} merchant${more === 1 ? "" : "s"} may be the same \u2014 check on Home.`;
+    } catch (e) { /* the note is optional */ }
+    showToast(`Imported ${imported.length} transactions into ${account.nickname} (${periodStart} to ${periodEnd}).${sameNote}`);
     return { count: imported.length, accountId: account.id, importedTransactions: imported };
   }
 
@@ -7064,7 +9146,11 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     } else if (["equity_holding", "mutual_fund_holding", "nps_holding", "ulip_holding", "debt_schedule"].includes(category)) {
       // Holdings and loans have their own review screens; hand the file to them rather than refusing it.
       emit("handoff", { category, label: "That\u2019s an investment or loan statement \u2014 opening the screen that reads it" });
-    } else if (category === "other_investment_statement") intakeFail("That looks like an investment statement I don\u2019t have a reader for yet (for example PF, gold or property). I can read bank and card statements, equity, mutual fund, NPS and ULIP holdings, and loan schedules.");
+    } else if (category === "loan_account_summary" || category === "loan_account_statement") {
+      emit("handoff", { category, label: "That\u2019s a " + (category === "loan_account_statement" ? "loan account statement" : "loan account summary") + " \u2014 opening the screen that reads it" }); // 746: no dead end at first run
+    } else if (category === "insurance_policy") {
+      emit("handoff", { category, label: "That\u2019s an insurance policy \u2014 opening the screen that reads it" });
+    } else if (familyOf(category) === "other" || category === "investment_unclear") intakeFail("That looks like an investment statement I don\u2019t have a reader for yet (for example PF, gold or property). I can read bank and card statements, equity, mutual fund, NPS and ULIP holdings, and loan schedules.");
     else intakeFail("I couldn\u2019t tell what that file is. Try the PDF or CSV statement from your bank.");
   }
   async function runIntake(file) {
@@ -7185,8 +9271,12 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
         setSource("csv");
         handleFile(file, category); // the bank/CC CSV flow, already AI-refined; category already known, no need for its own AI call to re-guess it
       }
-    } else if (category === "other_investment_statement") {
-      setUnifiedError('This looks like a PF, Gold, or Property statement — those are imported from Investments → "Other Investments", not here.');
+    } else if (category === "insurance_policy") {
+      setPolicyFile({ file, pwd: pwd || "" });
+    } else if (category === "loan_account_summary") {
+      setLoanSummaryFile({ file, pwd: pwd || "", n: Date.now() });
+    } else if (category === "loan_account_statement") {
+      setLoanStatementFile({ file, pwd: pwd || "", n: Date.now() });
     } else {
       setUnifiedError("Couldn't confidently identify this file — pick the right type below.");
       setShowManualTabs(true);
@@ -7208,15 +9298,64 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** An other-investment file (backlog 649, 658): named again from the other-investment kinds when the person said "another investment",
+   *  then read by the reader for its kind (none of its own yet, so the fallback reader), and handed to the Other Investments form with
+   *  the figures filled in. Nothing is saved here; the person checks them there and adds the entry. */
+  async function startOtherRead(file, pwd, category, inputParts, key, model) {
+    setOtherReading({ file, stage: category ? "reading" : "second-look" });
+    setUnifiedError(null);
+    try {
+      if (!/\.pdf$/i.test(file.name)) { setUnifiedError("I can read an other investment from a PDF. For a spreadsheet, type it in on Investments, Other Investments."); setUnifiedResult(null); return; }
+      let kind = category;
+      if (!kind) {
+        const look = await callOtherSecondLook(inputParts, key, model);
+        kind = SECOND_LOOK_CATEGORIES.includes(look.documentCategory) ? look.documentCategory : "other_investment_statement";
+      }
+      setOtherReading({ file, stage: "reading", category: kind });
+      const reader = readerFor(kind, OTHER_READERS);
+      const { images, truncated } = await renderPdfPagesAsImages(file, pwd || undefined);
+      if (images.length === 0) { setUnifiedError("Couldn't render any pages from that PDF."); setUnifiedResult(null); return; }
+      const result = reader === "fallback" ? await callOtherInvestmentExtract(images, key) : await OTHER_READER_FUNCTIONS[reader](images, key, model);
+      const derived = deriveOtherInvestmentFields(result.units ?? null, result.costPerUnit ?? null, result.currentPerUnit ?? null, result.investedValue ?? null, result.currentValue ?? null);
+      setUnifiedResult(null);
+      onOtherInvestmentRead && onOtherInvestmentRead({ extracted: { ...result, ...derived }, fileName: file.name, category: kind, truncated: !!truncated });
+    } catch (err) {
+      setUnifiedResult(null);
+      if (err && err.needsPassword) { setUnifiedNeedsPassword(true); setUnifiedWrongPassword(!!err.wasWrongPassword); setUnifiedPendingFile(file); }
+      else setUnifiedError(err.message || "Couldn't read that file.");
+    } finally {
+      setOtherReading(null);
+    }
+  }
+
+  /** The person's answer to "a market investment, another investment, or neither" (backlog 658). It applies to this file only. */
+  async function answerRouteQuestion(answer) {
+    const a = routeAsk; if (!a) return;
+    setRouteAsk(null);
+    const r = routeForAnswer(answer, a.category);
+    if (r.route === "skip") { setUnifiedResult(null); showToast("Skipped. Nothing was read or saved."); return; }
+    if (r.route === "holdings") {
+      setSource("investment"); setInvestmentInitialPassword(a.pwd || ""); setInvestmentInitialFile(a.file); setInvestmentInitialDocumentType(r.documentType);
+      return;
+    }
+    try {
+      const key = apiKey || (await loadState("geminiApiKey", ""));
+      const model = aiModel === "custom" ? customModelId.trim() : aiModel;
+      await startOtherRead(a.file, a.pwd, r.needsSecondLook ? null : r.category, a.inputParts, key, model);
+    } catch (err) { setUnifiedError(err.message || "Couldn't read that file."); }
+  }
+
   async function handleUnifiedFile(file, pwd) {
     if (!file) return;
     setUnifiedClassifying(true);
     setUnifiedError(null);
     setUnifiedResult(null);
+    setHolderAsk(null); setHolderNote("");
     setUnifiedNeedsPassword(false);
     setUnifiedWrongPassword(false);
     try {
-      if (!apiKey) {
+      const classifyKey = apiKey || (await loadState("geminiApiKey", "")); // a file handed over from Home arrives before the saved key has loaded into state
+      if (!classifyKey) {
         setUnifiedError("Add your Gemini API key below (in the PDF (AI-assisted) tab) first — identifying a file needs it.");
         return;
       }
@@ -7229,14 +9368,30 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
         const rawSampleRows = await readSpreadsheetFile(file);
         const sample = buildSpreadsheetSample(rawSampleRows, 20);
         inputParts = [{ text: `File name: ${file.name}\n\nSample data:\n${sample}` }];
+      } else if (isPhotoFile(file)) {
+        const photo = await readPhotoFile(file);
+        inputParts = [{ inlineData: { mimeType: photo.mimeType, data: photo.base64 } }];
       } else {
-        setUnifiedError("This supports PDF, CSV, or Excel files.");
+        setUnifiedError("This supports PDF, CSV, or Excel files, or a photo of a loan schedule page.");
         return;
       }
       const effectiveModel = aiModel === "custom" ? customModelId.trim() : aiModel;
-      const classification = await callDocumentClassify(inputParts, apiKey, effectiveModel);
+      const classification = await callDocumentClassify(inputParts, classifyKey, effectiveModel);
+      if (isPhotoFile(file) && classification.documentCategory !== "debt_schedule") {
+        setUnifiedError("A photo can be read as a loan schedule for now. For anything else, upload the PDF, CSV or Excel file.");
+        return;
+      }
       setUnifiedResult(classification);
-      routeClassifiedFile(classification.documentCategory, file, pwd);
+      const ctx = { file, pwd, classification, inputParts, classifyKey, effectiveModel };
+      // A5 (D11 to D14): whose statement is it? The app holds one person's accounts, so a statement in another name is not imported.
+      if (holderCheck && classification.documentCategory !== "insurance_policy") {
+        const printed = classification.accountHolderName ? [classification.accountHolderName, ...(classification.coHolderNames || [])].join(" & ") : "";
+        const gate = holderCheck(printed);
+        if (gate.action === "ask" || gate.action === "block") { setHolderAsk({ ...ctx, gate, institution: classification.institution || "" }); return; }
+        if (gate.action === "file") { setHolderNote(`Filed under you, because the statement is in your name (${gate.name}).`); if (onHolderFiled) onHolderFiled(gate, classification.institution); }
+        else if (classification.documentCategory === "bank_statement" || classification.documentCategory === "credit_card_statement") setHolderNote("No name is printed on this statement, so it is filed under you.");
+      }
+      continueUnified(ctx);
     } catch (err) {
       if (err && err.needsPassword) {
         setUnifiedNeedsPassword(true);
@@ -7248,6 +9403,28 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     } finally {
       setUnifiedClassifying(false);
     }
+  }
+
+  // What happens to a classified file once it is known whose it is (the rest of the old flow, unchanged).
+  function continueUnified({ file, pwd, classification, inputParts, classifyKey, effectiveModel }) {
+    const decision = decideRoute(classification);
+    if (!intake && decision.route === "ask") { setRouteAsk({ file, pwd: pwd || "", category: classification.documentCategory, inputParts }); return; }
+    if (!intake && decision.route === "other") { startOtherRead(file, pwd || "", decision.category, inputParts, classifyKey, effectiveModel); return; }
+    routeClassifiedFile(classification.documentCategory, file, pwd);
+  }
+  function savePolicyAccount(policy) {
+    if (!canCreateAccount(accounts, effectiveTier, "insurance")) { showToast(`Free plan limit reached (${bucketLimit("insurance")} Insurance account) \u2014 go to Accounts to switch which one stays active, or upgrade for unlimited accounts.`); return; }
+    setAccounts((prev) => { const ins = prev.filter((x) => x.type === "insurance"); const tone = Math.max(ins.length, ...ins.map((x) => (typeof x.tone === "number" ? x.tone + 1 : 0))); return [...prev, { ...accountFromPolicy(policy, uid("acc")), tone }]; }); // the card colour is fixed when the account is added
+    setPolicyFile(null); setUnifiedResult(null); showToast("Policy saved. See it under Protection.");
+  }
+  function answerHolder(answer) {
+    const h = holderAsk; if (!h) return;
+    const name = h.gate.name;
+    if (answer === "yes" && h.policy) { onHolderYes(name, h.institution); setHolderAsk(null); setHolderNote(`Filed under you. ${name} is now one of your names.`); savePolicyAccount(h.policy); return; }
+    if (answer === "yes") { onHolderYes(name, h.institution); if (onHolderFiled) onHolderFiled(h.gate, h.institution); setHolderAsk(null); setHolderNote(`Filed under you. ${name} is now one of your names.`); continueUnified(h); return; }
+    if (answer === "no") { onHolderNo(name, h.institution); setHolderAsk({ ...h, gate: { ...h.gate, action: "block" } }); return; }
+    // dismissed: nothing is added
+    setHolderAsk(null); setUnifiedResult(null); setHolderNote(h.policy ? "Not added: the policy is in another person's name." : "Not added: the statement is in another person's name.");
   }
 
   function retryUnifiedWithPassword() {
@@ -7357,7 +9534,53 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     }
   }, [aiSuggestion, headers]);
 
+  /** What the spreadsheet prints above its columns (or in a card-number column), read the same way for the review step and for the import. */
+  function readCsvHeader() {
+    return readSheetHeader({ rowsAbove: (rawRows || []).slice(0, headerRowIdx), headers, dataRows: headers ? rows.map((r) => headers.map((h) => r[h])) : [], parseDate: parseDateStr });
+  }
+
+  /** The numbers a statement printed, cleaned, that this kind of account can hold: the main number first, then an IFSC or customer id (V5.2a, V5.2b). */
+  function statementIdentifierList(main, others) {
+    const out = [];
+    const mainText = cleanIdentifier(main), mainKind = identifierKeyFor(accountType);
+    if (mainText && mainKind) out.push({ kind: mainKind, text: mainText, main: true });
+    for (const [kind, v] of Object.entries(others || {})) {
+      const text = v ? cleanIdentifierFor(kind, v) : null;
+      if (text && identifierKindsFor(accountType).includes(kind)) out.push({ kind, text, main: false });
+    }
+    return out;
+  }
+
+  /** The numbers the statement printed, shown on the review step masked, each with its own eye. Nothing if it printed none. */
+  function reviewNumbers(list) {
+    if (!list.length) return null;
+    return list.map((e) => (
+      <div key={e.kind} data-testid={e.main ? "review-number" : "review-" + e.kind} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5, color: "var(--ink-soft)", marginBottom: 10 }}>
+        <span>{IDENTIFIER_LABELS[e.kind]} on this statement</span>
+        <MaskedNumber value={e.text} shown={!!reviewShown[e.kind]} label={IDENTIFIER_LABELS[e.kind]} testId={e.main ? "review" : "review-" + e.kind} onToggle={() => setReviewShown((v) => ({ ...v, [e.kind]: !v[e.kind] }))} />
+      </div>
+    ));
+  }
+
+  /** The question asked when a statement's number does not fit its account. Shown only while the choices it was asked about are still the ones on screen. */
+  function numberAskBox(source) {
+    if (!numberAsk || numberAsk.source !== source || numberAsk.forKey !== `${selectedAccountId}|${institution}|${nickname}|${accountType}`) return null;
+    return (
+      <div data-testid="number-ask" style={{ border: "1px solid var(--ochre)", borderRadius: 6, padding: 12, margin: "8px 0", background: "rgba(176,128,32,0.08)" }}>
+        <div style={{ display: "flex", gap: 7, alignItems: "flex-start", fontSize: 12.5, marginBottom: 10 }}><AlertCircle size={14} color="var(--ochre)" style={{ flexShrink: 0, marginTop: 2 }} /> <span>{numberAsk.text} Nothing has been saved.</span></div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="bw-btn small" data-testid="number-ask-yes" onClick={() => { numberOkRef.current = true; try { if (source === "csv") doImport(); else doPasteImport(); } finally { numberOkRef.current = false; } }}>Import anyway</button>
+          <button className="bw-btn ghost small" data-testid="number-ask-no" onClick={() => setNumberAsk(null)}>Don't import</button>
+        </div>
+      </div>
+    );
+  }
+
+  // The number the spreadsheet prints, if it does. Used to keep it masked in the file preview below and to show it on the review step.
+  const csvPrinted = headers ? (() => { const h = readCsvHeader(); return statementIdentifierList(h.cardNumber || h.accountNumber, { ifsc: h.ifsc, customerId: h.customerId }); })() : [];
+
   function resetImportForm() {
+    setReviewShown({});
     setRawRows(null);
     setHeaders(null);
     setRows([]);
@@ -7408,7 +9631,11 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     const fromBalances = balCol ? balancesFromList(list, bals) : null;
     const trusted = fromBalances && fromBalances.trusted ? fromBalances : null;
     if (intake && fromBalances && fromBalances.breaks > 0 && !intakeAccepted) { emit("unreconciled", { csv: true, breaks: fromBalances.breaks, count: list.length }); return { held: true }; }
-    const result = importTransactionList(list, trusted ? trusted.closing : undefined, trusted ? trusted.opening : undefined);
+    // What the file itself prints above its columns (or in a card-number column): its number, period and statement date. Only labelled values are taken.
+    const hdr = readCsvHeader();
+    const csvPeriod = { start: hdr.periodStart || null, end: hdr.periodEnd || null, statementDate: hdr.statementDate || null, accountIdentifier: hdr.cardNumber || hdr.accountNumber || null, otherIdentifiers: { ifsc: hdr.ifsc || null, customerId: hdr.customerId || null } };
+    const derivedState = trusted ? "derived" : undefined; // a running Balance column gives opening and closing by working them out
+    const result = importTransactionList(list, trusted ? trusted.closing : undefined, trusted ? trusted.opening : undefined, csvPeriod, undefined, { fileName, source: "csv", openingState: derivedState, closingState: derivedState });
     if (result && !result.rejected) { resetImportForm(); resetAccountContextAfterImport(); checkPendingTransfersAfterImport(result); }
     return result;
   }
@@ -7612,7 +9839,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
   function doPasteImport() {
     const list = pastePreview
       .filter((r) => r.include)
-      .map((r) => ({ date: r.date, description: r.description.trim(), amount: parseAmountStr(r.amount), direction: r.direction, aiMerchant: r.aiMerchant || null, counterpartyType: r.counterpartyType || null }));
+      .map((r) => ({ date: r.date, description: r.description.trim(), amount: parseAmountStr(r.amount), direction: r.direction, aiMerchant: r.aiMerchant || null, counterpartyType: r.counterpartyType || null, incomeKind: r.incomeKind || null, displayName: r.displayName || null, parts: r.parts || null }));
     // Trust a value if it was explicitly provided (typed, or read from a clearly labeled
     // statement field) — regardless of whether reconciliation happens to check out,
     // since a mismatch there more likely means a missed/misread transaction than a wrong
@@ -7626,7 +9853,11 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
     const trustedOpening = (reconciliation && reconciliation.opening !== null && (!reconciliation.openingIsDerived || isReconciled))
       ? reconciliation.opening : undefined;
     const parsedBalances = { opening: reconciliation ? reconciliation.opening : null, closing: reconciliation ? reconciliation.closing : null };
-    const result = importTransactionList(list, trustedClosing, trustedOpening, extractedStatementPeriod, parsedBalances);
+    const result = importTransactionList(list, trustedClosing, trustedOpening, extractedStatementPeriod, parsedBalances, {
+      fileName: llmFileName, source: "paste",
+      openingState: reconciliation && reconciliation.openingIsDerived ? "derived" : undefined,
+      closingState: reconciliation && reconciliation.closingIsDerived ? "derived" : undefined,
+    });
     if (result && !result.rejected) {
       setPastePreview(null); setPasteText(""); setLlmFile(null); setLlmFileName("");
       setExtractedStatementPeriod({ start: null, end: null, statementDate: null });
@@ -7676,9 +9907,15 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       "(no range), report just that as statementDate. Leave whichever wasn't printed as null — don't guess.",
       "Also report statementInstitution — the bank or card issuer's own name, usually near a logo or",
       "letterhead (e.g. \"Standard Chartered Bank\", \"Scapia\"). This is the institution's name, not personal",
-      "information, so it's fine to include even though account number/holder name/address are excluded below.",
-      "Do not include the account number, account holder name, or address anywhere in your response.",
+      "information, so it's fine to include even though the holder's name and address are excluded below.",
+      "Also report statementAccountNumber — the account number (for a card statement, the card number) exactly as printed,",
+      "including any masking characters such as X or * (e.g. \"XXXX 1234\" or \"50100123456789\"). Null if none is printed. Never guess or complete a masked number.",
+      "Also report statementIfsc — the bank branch's IFSC code exactly as printed (eleven characters, for example HDFC0001234) — and statementCustomerId — the customer id",
+      "(also called CIF or customer number) exactly as printed. Null for either if it is not printed. Never guess.",
+      "Do not include the account holder's name or address anywhere in your response.",
       ...AI_MERCHANT_PROMPT,
+      "Also give parts for every row: the same description split into fixed fields.",
+      ...PARTS_RULES,
     ];
     if (resumeAfter) {
       base.push(
@@ -7698,6 +9935,9 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       statementPeriodStart: { type: "STRING", nullable: true, description: "Start of the statement period, YYYY-MM-DD, ONLY if the statement explicitly prints a period range (e.g. 'Statement Period: 01 Mar 2026 to 31 Mar 2026'). Null if no such range is printed." },
       statementPeriodEnd: { type: "STRING", nullable: true, description: "End of the statement period, YYYY-MM-DD, paired with statementPeriodStart. Null if no explicit range is printed." },
       statementDate: { type: "STRING", nullable: true, description: "A single printed 'Statement Date' (YYYY-MM-DD), used when the statement shows one date rather than a period range — this is usually the cycle's end date. Null if not printed." },
+      statementAccountNumber: { type: "STRING", nullable: true, description: "The account number (or card number, for a card statement) exactly as printed on the statement, including any X or * masking. Null if none is printed. Never guess or complete a masked number." },
+      statementIfsc: { type: "STRING", nullable: true, description: "The bank branch's IFSC code exactly as printed (eleven characters, for example HDFC0001234). Null if not printed. Never guess." },
+      statementCustomerId: { type: "STRING", nullable: true, description: "The customer id (also called CIF or customer number) exactly as printed on the statement, including any X or * masking. Null if not printed. Never guess." },
       statementInstitution: { type: "STRING", nullable: true, description: "The bank or card issuer's name as printed on the statement (e.g. 'Standard Chartered Bank', 'Scapia', 'Kotak Mahindra Bank') — usually near a logo or letterhead at the top of the first page. Just the institution's own name, not a branch address or account holder name. Null if genuinely not identifiable." },
       isComplete: { type: "BOOLEAN", description: "True only if every remaining transaction has been included; false if space ran out." },
       rows: {
@@ -7712,6 +9952,10 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
             runningBalance: { type: "NUMBER", nullable: true, description: "Balance immediately after this transaction, if shown." },
             aiMerchant: { type: "STRING", nullable: true, description: "Name of the business or person on the other side, copied from words printed in this row's description; the most specific name printed (e.g. 'Google Play', 'Google Cloud', never just 'Google'); null if no name follows the rules." },
             counterpartyType: { type: "STRING", nullable: true, enum: ["merchant", "person", "unclear"], description: "merchant = shop, company, service, bank or platform; person = an individual; unclear = cannot tell." },
+            incomeKind: { type: "STRING", nullable: true, enum: ["dividend", "interest", "other"], description: "For a credit only: dividend = paid by a company, interest = savings or deposit interest, other = any other credit. Null for a debit or when you cannot tell." },
+            displayName: { type: "STRING", nullable: true, description: "Only when aiMerchant is a short or unclear code: the full business name it stands for, if you are sure from your own knowledge; otherwise null. A suggestion the person confirms." },
+            parts: { type: "OBJECT", nullable: true, description: "The description split into fixed fields, each copied exactly as printed in this row's description, null when not printed.",
+              properties: { ...Object.fromEntries(PART_FIELDS.map(([k]) => [k, { type: "STRING", nullable: true }])), cutShort: { type: "ARRAY", items: { type: "STRING" } } } },
           },
           required: ["date", "description", "amount", "direction"],
         },
@@ -7779,7 +10023,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       const rowsMatch = raw.match(/"rows"\s*:\s*\[([\s\S]*)/);
       let salvagedRows = [];
       if (rowsMatch) {
-        const rowMatches = [...rowsMatch[1].matchAll(/\{[^{}]*\}/g)];
+        const rowMatches = [...rowsMatch[1].matchAll(/\{(?:[^{}]|\{[^{}]*\})*\}/g)]; // a row may hold one nested object (its parts)
         salvagedRows = rowMatches.map((m) => { try { return JSON.parse(m[0]); } catch { return null; } }).filter(Boolean);
       }
       if (salvagedRows.length === 0) {
@@ -7966,7 +10210,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
 
       let allRows = [];
       let openingFromModel = null, closingFromModel = null;
-      let extractedPeriodStart = null, extractedPeriodEnd = null, extractedStatementDate = null, extractedInstitution = null;
+      let extractedPeriodStart = null, extractedPeriodEnd = null, extractedStatementDate = null, extractedInstitution = null, extractedAccountNumber = null, extractedOthers = {};
       let resumeAfter = null, page = 0, complete = false;
 
       while (page < AI_MAX_PAGES && !complete) {
@@ -7981,6 +10225,8 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
           extractedPeriodEnd = isLikelyValidDate(parsed.statementPeriodEnd) ? parsed.statementPeriodEnd : null;
           extractedStatementDate = isLikelyValidDate(parsed.statementDate) ? parsed.statementDate : null;
           extractedInstitution = (parsed.statementInstitution || "").trim() || null;
+          extractedAccountNumber = cleanIdentifier(parsed.statementAccountNumber); // kept as printed; refused if it cannot be a number
+          extractedOthers = { ifsc: cleanIdentifierFor("ifsc", parsed.statementIfsc), customerId: cleanIdentifier(parsed.statementCustomerId) }; // the same: as printed, or refused
         }
 
         const pageRows = (parsed.rows || [])
@@ -7990,6 +10236,8 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
             runningBalance: (row.runningBalance === null || row.runningBalance === undefined) ? null : Number(row.runningBalance),
             aiMerchant: (row.aiMerchant || "").toString().trim() || null, // the AI's merchant name (#158/#160): checked against the line before it is trusted as a key
             counterpartyType: counterpartyOf(row.counterpartyType),
+            incomeKind: incomeKindOf(row.incomeKind), displayName: displayNameOf(row.displayName), // the reader's reading of a credit and its suggested name for a short code (backlog 493); a suggestion only, never the key
+            parts: row.parts ? cleanParts((row.description || "").toString(), row.parts) : null, // the same fixed parts the Review 'Read parts' button gives, checked against the line
           }))
           .filter((r) => isLikelyValidDate(r.date) && parseAmountStr(r.amount) > 0);
 
@@ -8048,12 +10296,12 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       // preview — no point reviewing/confirming balances for a statement you've
       // already imported. The API call already happened, but at least you're not
       // asked to eyeball data that's going nowhere.
-      setExtractedStatementPeriod({ start: extractedPeriodStart, end: extractedPeriodEnd, statementDate: extractedStatementDate });
+      setExtractedStatementPeriod({ start: extractedPeriodStart, end: extractedPeriodEnd, statementDate: extractedStatementDate, accountIdentifier: extractedAccountNumber, otherIdentifiers: extractedOthers });
       const existingAccount = accounts.find((a) => a.institution === effectiveInstitution && a.nickname === (effectiveNickname || effectiveInstitution));
       if (existingAccount) {
         const derivedStart = allRows.reduce((min, t) => (t.date < min ? t.date : min), allRows[0].date);
         const derivedEnd = allRows.reduce((max, t) => (t.date > max ? t.date : max), allRows[0].date);
-        const dup = findDuplicatePeriodUpload(existingAccount, {
+        const dup = findDuplicate(existingAccount.id, {
           periodStart: derivedStart, periodEnd: derivedEnd,
           extractedPeriodStart, extractedPeriodEnd, statementDate: extractedStatementDate,
         });
@@ -8134,10 +10382,10 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 18, marginBottom: 18, background: "var(--card)" }}>
         {!unifiedResult && !unifiedClassifying && !unifiedNeedsPassword && (
           <label className="bw-dropzone">
-            <input type="file" accept=".pdf,.csv,.xlsx,.xls" onChange={(e) => handleUnifiedFile(e.target.files[0])} />
+            <input type="file" accept=".pdf,.csv,.xlsx,.xls,.png,.jpg,.jpeg,.webp" onChange={(e) => handleUnifiedFile(e.target.files[0])} />
             <Upload size={22} style={{ marginBottom: 8 }} />
             <div style={{ fontSize: 13, fontWeight: 600 }}>Click to choose a file</div>
-            <div style={{ fontSize: 11.5, marginTop: 4 }}>PDF, CSV, or Excel</div>
+            <div style={{ fontSize: 11.5, marginTop: 4 }}>PDF, CSV, or Excel (a photo of a loan schedule page also works)</div>
           </label>
         )}
         {unifiedClassifying && <div style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>Identifying what this is…</div>}
@@ -8150,13 +10398,70 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
             <button className="bw-btn small" onClick={retryUnifiedWithPassword}>Unlock &amp; identify</button>
           </div>
         )}
-        {unifiedResult && (
+        {holderAsk && (
+          <div data-testid="holder-ask" data-action={holderAsk.gate.action} style={{ fontSize: 12.5 }}>
+            {holderAsk.gate.action === "ask" ? (<>
+              <p style={{ margin: "0 0 10px" }}>This {holderAsk.policy ? "policy" : "statement"}{holderAsk.institution ? " from " + holderAsk.institution : ""} is in the name of <strong>{holderAsk.gate.name}</strong>. Is that you?</p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", flexDirection: holderAsk.gate.lean === "other" ? "row-reverse" : "row", justifyContent: holderAsk.gate.lean === "other" ? "flex-end" : "flex-start" }}>
+                <button className={holderAsk.gate.lean === "other" ? "bw-btn ghost small" : "bw-btn small"} data-testid="holder-yes" onClick={() => answerHolder("yes")}>Yes, that&rsquo;s me</button>
+                <button className={holderAsk.gate.lean === "other" ? "bw-btn small" : "bw-btn ghost small"} data-testid="holder-no" onClick={() => answerHolder("no")}>No, it&rsquo;s someone else</button>
+              </div>
+              {holderAsk.gate.matchedMine && <p style={{ margin: "8px 0 0", color: "var(--ink-soft)" }}>It looks a little like your name &ldquo;{holderAsk.gate.matchedMine}&rdquo;, so I&rsquo;m checking.</p>}
+            </>) : (<>
+              <p style={{ margin: "0 0 6px" }}>This looks like <strong>{holderAsk.gate.name}&rsquo;s</strong> account, not yours.</p>
+              <p style={{ margin: "0 0 10px", color: "var(--ink-soft)" }}>Family profiles are coming. For now the app holds one person&rsquo;s accounts, so this {holderAsk.policy ? "policy" : "statement"} has not been added.</p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button className="bw-btn ghost small" data-testid="holder-mine" onClick={() => answerHolder("yes")}>It&rsquo;s mine (another name)</button>
+                <button className="bw-btn small" data-testid="holder-dismiss" onClick={() => answerHolder("dismiss")}>Not now</button>
+              </div>
+            </>)}
+          </div>
+        )}
+        {holderNote && !holderAsk && <div data-testid="holder-note" style={{ fontSize: 12, color: "var(--ink-soft)", marginTop: 6 }}>{holderNote}</div>}
+        {routeAsk && (
+          <div data-testid="route-ask" style={{ fontSize: 12.5 }}>
+            <p style={{ margin: "0 0 10px" }}>I&rsquo;m not sure what this file is{unifiedResult && unifiedResult.institution ? " (" + unifiedResult.institution + ")" : ""}. Is it&hellip;</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button className="bw-btn small" data-testid="route-ask-market" onClick={() => answerRouteQuestion("market")}>A market investment (shares, funds)</button>
+              <button className="bw-btn small" data-testid="route-ask-other" onClick={() => answerRouteQuestion("other")}>Another investment (deposit, PF, gold bond&hellip;)</button>
+              <button className="bw-btn ghost small" data-testid="route-ask-neither" onClick={() => answerRouteQuestion("neither")}>Neither</button>
+            </div>
+          </div>
+        )}
+        {otherReading && <div data-testid="other-reading" style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>{otherReading.stage === "second-look" ? "Taking a second look at what kind of investment this is\u2026" : "Reading " + otherReading.file.name + "\u2026"}</div>}
+        {unifiedResult && !routeAsk && !otherReading && (
           <div style={{ fontSize: 12.5 }}>
             Identified as <strong>{DOCUMENT_CATEGORY_LABELS[unifiedResult.documentCategory] || unifiedResult.documentCategory}</strong>
             {unifiedResult.institution ? ` (${unifiedResult.institution})` : ""} — taking you there now.
+            {uploadFor && uploadFor.kind && uploadKindOf(unifiedResult.documentCategory) && uploadKindOf(unifiedResult.documentCategory) !== uploadFor.kind && (
+              <div data-testid="upload-kind-note" style={{ marginTop: 6, color: "var(--ink-soft)" }}>You came to add {UPLOAD_KIND_WORDS[uploadFor.kind]}, but this looks like {UPLOAD_KIND_WORDS[uploadKindOf(unifiedResult.documentCategory)]}. It will be read as {UPLOAD_KIND_WORDS[uploadKindOf(unifiedResult.documentCategory)]}; nothing is saved until you confirm.</div>
+            )}
           </div>
         )}
         {unifiedError && <p style={{ fontSize: 12, color: "var(--rust)", marginTop: 8 }}>{unifiedError}</p>}
+        {loanSummaryFile && loanSummaryHost && (
+          <LoanSummaryAsk key={loanSummaryFile.n} {...loanSummaryHost} initialFile={loanSummaryFile.file} presetLoanId={uploadFor && uploadFor.loanId}
+            onSaved={(msg) => { if (uploadFor && uploadFor.returnTo && uploadFor.returnTo !== "upload") { showToast(msg); setLoanSummaryFile(null); setUnifiedResult(null); onUploadForDone(); } }}
+            onClose={() => { setLoanSummaryFile(null); setUnifiedResult(null); if (onUploadForDone && uploadFor) onUploadForDone(); }} />
+        )}
+        {loanStatementFile && loanStatementHost && (
+          <LoanStatementAsk key={loanStatementFile.n} {...loanStatementHost} initialFile={loanStatementFile.file} presetLoanId={uploadFor && uploadFor.loanId}
+            onSaved={(msg) => { if (uploadFor && uploadFor.returnTo && uploadFor.returnTo !== "upload") { showToast(msg); setLoanStatementFile(null); setUnifiedResult(null); onUploadForDone(); } }}
+            onClose={() => { setLoanStatementFile(null); setUnifiedResult(null); if (onUploadForDone && uploadFor) onUploadForDone(); }} />
+        )}
+        {policyFile && (
+          <PolicyReader file={policyFile.file} password={policyFile.pwd} model={aiModel === "custom" ? customModelId.trim() : aiModel}
+            loadKey={() => loadState("geminiApiKey", "")} renderPages={async (f, pw) => (await renderPdfPagesAsImages(f, pw)).images}
+            onClose={() => { setPolicyFile(null); setUnifiedResult(null); }}
+            onSave={(policy) => {
+              // A5 (D13): a policy is the same as a statement: whose is it? The policyholder's name goes through the same check.
+              const ph = ((policy.lists && policy.lists.people) || []).filter((x) => x && x.role === "policyholder" && !x.placeholder && x.name).map((x) => x.name);
+              const gate = holderCheck && ph.length ? holderCheck(ph.join(" & ")) : null;
+              if (gate && (gate.action === "ask" || gate.action === "block")) { setPolicyFile(null); setHolderAsk({ policy, gate, institution: "" }); return; }
+              if (gate && gate.action === "file") setHolderNote(`Filed under you, because the policy is in your name (${gate.name}).`);
+              savePolicyAccount(policy);
+            }} />
+        )}
         <button className="bw-btn ghost small" style={{ marginTop: 10 }} onClick={() => setShowManualTabs((v) => !v)}>
           {showManualTabs ? "Hide manual options" : "Not right? Pick the type manually"}
         </button>
@@ -8182,7 +10487,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
       {source === "investment" ? (
         <InvestmentImportFlow
           accounts={accounts} setAccounts={setAccounts}
-          holdingSnapshots={holdingSnapshots} setHoldingSnapshots={setHoldingSnapshots}
+          holdingSnapshots={holdingSnapshots} setHoldingSnapshots={setHoldingSnapshots} commitHoldings={commitHoldings} importCardsFor={importCardsFor} onAnswerCard={onAnswerCard}
           apiKey={apiKey} aiModel={aiModel} customModelId={customModelId}
           callClassifyAndMap={callClassifyAndMap}
           showToast={showToast}
@@ -8277,7 +10582,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
                     </td>
                     {r.slice(0, 6).map((cell, j) => (
                       <td key={j} style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {(cell || "").toString()}
+                        {(() => { const t = (cell || "").toString(); const e = csvPrinted.find((x) => cleanIdentifierFor(x.kind, t) === x.text); return e && !reviewShown[e.kind] ? maskForDisplay(t) : t; })()}
                       </td>
                     ))}
                   </tr>
@@ -8355,8 +10660,10 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
             </div>
           )}
 
+          {reviewNumbers(csvPrinted)}
+          {numberAskBox("csv")}
           <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
-            <button className="bw-btn" onClick={doImport}><Check size={14} /> Import transactions</button>
+            <button className="bw-btn" onClick={() => doImport()}><Check size={14} /> Import transactions</button>
             <button className="bw-btn ghost" onClick={resetImportForm}><X size={14} /> Cancel</button>
           </div>
         </div>
@@ -8598,6 +10905,7 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
                 Found {pastePreview.length} transaction-looking lines — check dates, descriptions, amounts and
                 direction below, untick anything that isn't really a transaction, then import.
               </div>
+              {reviewNumbers(statementIdentifierList(extractedStatementPeriod && extractedStatementPeriod.accountIdentifier, extractedStatementPeriod && extractedStatementPeriod.otherIdentifiers))}
 
               {reconciliation && (
                 <div style={{
@@ -8694,8 +11002,9 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
                   ))}
                 </tbody>
               </table>
+              {numberAskBox("paste")}
               <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
-                <button className="bw-btn" onClick={doPasteImport}>
+                <button className="bw-btn" onClick={() => doPasteImport()}>
                   <Check size={14} /> Import {pastePreview.filter((r) => r.include).length} transactions
                 </button>
                 <button className="bw-btn ghost" onClick={() => setPastePreview(null)}><X size={14} /> Back to text</button>
@@ -8722,9 +11031,9 @@ function UploadTab({ accounts, setAccounts, rules, transactions, setTransactions
 
 const INSTRUMENT_TYPE_BY_DOC_TYPE = { equity_holding: "Equity", mutual_fund_holding: "MutualFund", nps_holding: "MutualFund", ulip_holding: "MutualFund" };
 const ACCOUNT_TYPE_BY_DOC_TYPE = { equity_holding: "demat", mutual_fund_holding: "mutualFund", nps_holding: "mutualFund", ulip_holding: "mutualFund" };
-// Purely a display label — NPS/ULIP accounts are functionally identical mutualFund
-// accounts underneath (same waterfall, same reconciliation, same every downstream
-// function), this just lets the UI show "NPS" or "ULIP" instead of a generic label.
+// NPS/ULIP accounts are functionally identical mutualFund accounts underneath (same waterfall,
+// same reconciliation, same every downstream function). The label is kept on the account as
+// assetSubtype at import (backlog 639), which the charges question reads.
 const ASSET_LABEL_BY_DOC_TYPE = { nps_holding: "NPS", ulip_holding: "ULIP" };
 
 /** Import flow for investment holding statements — equity/demat, mutual fund, NPS, or
@@ -8739,7 +11048,7 @@ const ASSET_LABEL_BY_DOC_TYPE = { nps_holding: "NPS", ulip_holding: "ULIP" };
  *  resolves or creates the account (respecting the Free-tier one-investment-account
  *  limit) and writes one new holdingSnapshots entry, the single data point every
  *  Investment Control and Net Worth computation later diffs against. */
-function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHoldingSnapshots, apiKey, aiModel, customModelId, callClassifyAndMap, showToast, initialFile, initialPassword, initialDocumentType, effectiveTier }) {
+function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHoldingSnapshots, commitHoldings, importCardsFor, onAnswerCard, apiKey, aiModel, customModelId, callClassifyAndMap, showToast, initialFile, initialPassword, initialDocumentType, effectiveTier }) {
   const [file, setFile] = useState(null);
   const [fileName, setFileName] = useState("");
   const [rawRows, setRawRows] = useState(null);
@@ -8765,8 +11074,24 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
     setFile(null); setFileName(""); setRawRows(null); setError(null);
     setClassification(null); setConfirmed(false); setParsedHoldings(null);
     setSelectedAccountId("__new__"); setInstitution(""); setNickname(""); setAsOfDate("");
-    setStatedInvested(""); setStatedCurrent("");
+    setStatedInvested(""); setStatedCurrent(""); setReadIds({}); setFx(null);
   }
+
+  // V5.7 step 8 (backlog 647, 659): a statement in a currency other than rupees waits here for its rate. The holdings stay as printed until the person confirms a rate;
+  // then they are converted at that rate, and each keeps its printed figures, the rate, the day it is for and where it came from. Nothing is saved before that.
+  const [fx, setFx] = useState(null); // { code|null, symbol, choices, statementDate, rate:"", rateDate:"", kind, source, sources, by, status, problems, printedHoldings, printedInvested, printedCurrent, confirmed }
+
+  // The account-level numbers the statement printed (V5.2b), kept as printed, shown on the review and put on the account when it is saved.
+  const [readIds, setReadIds] = useState({});
+
+  // Backlog 635: right after an import, the questions this statement raises about the account (same fund? charges?) are asked here, once. "Not now" leaves one for Home.
+  const [askAccountId, setAskAccountId] = useState(null);
+  const [askSkipped, setAskSkipped] = useState([]);
+  const askCards = askAccountId && importCardsFor ? importCardsFor(askAccountId).filter((c) => !askSkipped.includes(c.key)) : [];
+  useEffect(() => {
+    if (askAccountId && askCards.length === 0) { setAskAccountId(null); setAskSkipped([]); resetFlow(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askAccountId, askCards.length]);
 
   const HOLDINGS_PDF_EXTRACT_SCHEMA = {
     type: "OBJECT",
@@ -8794,10 +11119,18 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
             investedValue: { type: "NUMBER", nullable: true },
             currentValue: { type: "NUMBER", nullable: true },
             status: { type: "STRING", nullable: true, description: "e.g. 'Active', 'Suspended' — only if explicitly shown." },
+            ticker: { type: "STRING", nullable: true, description: "A brokerage statement's ticker symbol for this line (often in brackets after the name), exactly as printed. Null if none is printed." },
+            holdingKind: { type: "STRING", nullable: true, description: "'core' for a line under a core or cash account (a money market fund), 'stock' for a line under stocks or equities, null if the statement does not say." },
           },
           required: ["name"],
         },
       },
+      statementDpId: { type: "STRING", nullable: true, description: "Demat statements only: the depository participant (DP) id exactly as printed. Null if not printed. Never guess." },
+      statementClientId: { type: "STRING", nullable: true, description: "Demat statements only: the client id (BO id) exactly as printed, including any X or * masking. Null if not printed. Never guess." },
+      statementPolicyNumber: { type: "STRING", nullable: true, description: "ULIP statements only: the policy number exactly as printed. Null if not printed. Never guess." },
+      statementPran: { type: "STRING", nullable: true, description: "NPS statements only: the PRAN exactly as printed. Null if not printed. Never guess." },
+      currencyCode: { type: "STRING", nullable: true, description: "Only if a three-letter currency code (USD, GBP, EUR ...) is printed as the currency of the statement's amounts. Null otherwise. Never guess a code from a symbol, the broker's name or the holder's address. A currency inside a security's name (for example 'USD0.01', a par value) is not the statement's currency." },
+      currencyPrinted: { type: "STRING", nullable: true, description: "Only when no code is printed: the currency symbol exactly as printed beside the amounts ($, £, €, ¥). Null when a code is printed or nothing is. Never turn a symbol into a code." },
     },
     required: ["documentType", "isComplete", "holdings"],
   };
@@ -8820,6 +11153,15 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
       "unique to each individual holding — never fill them with an account-level number (a PRAN, a policy",
       "number) that appears identical across every row, even if it's the most prominent ID-looking number on",
       "the page. If no genuinely per-holding identifier is printed, leave both null for that row.",
+      "Those account-level numbers are reported once, in their own fields: statementDpId and statementClientId",
+      "on a demat statement, statementPolicyNumber on a ULIP statement, statementPran on an NPS statement,",
+      "each exactly as printed (including any X or * masking), or null if not printed. Never guess or complete a masked number.",
+      "Do not include the account holder's name or address anywhere in your response.",
+      "",
+      "Brokerage or stock plan statements (for example from a US broker) print no ISIN: read the ticker for each line instead. The name is the security's own name; a note under it",
+      "(such as a 7-day yield) is not part of the name. A currency inside a security's name (for example 'USD0.01') is a par value and is not the statement's currency.",
+      "For the statement's currency use currencyCode if a three-letter code is printed, else currencyPrinted for the symbol exactly as printed; never convert a symbol into a code.",
+      "Do not say how shares were acquired, and read the figures in the statement's own currency without converting them.",
       "",
       "For ULIP statements specifically, finding totalInvestedValue needs care: a premium payment is split",
       "between charges (allocation charge, GST on that charge, and similar deductions) and the remainder that",
@@ -8903,6 +11245,8 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
         units, avgCost, currentPrice, investedValue: invested, investedValueUnknown: invested === null,
         currentValue: current || 0, derived,
         status: row.status || "", include: true,
+        ...(row.ticker && String(row.ticker).trim() ? { ticker: String(row.ticker).trim().toUpperCase() } : {}),
+        ...(row.holdingKind === "core" || row.holdingKind === "stock" ? { holdingKind: row.holdingKind } : {}),
       };
       if (isSkippableRow(h)) return;
       holdings.push(h);
@@ -8967,6 +11311,15 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
       if (result.totalInvestedValue != null) setStatedInvested(String(result.totalInvestedValue));
       if (result.totalCurrentValue != null) setStatedCurrent(String(result.totalCurrentValue));
       setParsedHoldings(holdings);
+      const cur = readCurrency(result);
+      setFx(cur.isInr ? null : { code: cur.code, symbol: cur.symbol, choices: cur.choices, statementDate: result.asOfDate || "", rate: "", rateDate: "", kind: null, source: null, sources: [], by: null, status: "idle", problems: [], printedHoldings: holdings, printedInvested: result.totalInvestedValue ?? null, printedCurrent: result.totalCurrentValue ?? null, confirmed: false });
+      // Only the kinds this kind of statement has: a demat's DP and client id, a ULIP's policy number, an NPS's PRAN.
+      const dt = result.documentType;
+      setReadIds(cleanFound({
+        ...((dt === "equity_holding" || dt === "mutual_fund_holding") ? { dpId: result.statementDpId, clientId: result.statementClientId } : {}),
+        ...(dt === "ulip_holding" ? { policyNumber: result.statementPolicyNumber } : {}),
+        ...(dt === "nps_holding" ? { pran: result.statementPran } : {}),
+      }));
       setConfirmed(true); // vision extraction has no column-mapping step — straight to review
       if (!result.isComplete) showToast(`Found ${holdings.length} holdings, but the statement may have more than could be read in one pass — check the count against your actual statement.`);
       else if (proportionallyAllocated) showToast(`${result.documentType === "nps_holding" ? "NPS statements report contribution at the portfolio level only, not per-scheme" : "ULIPs don't report per-fund invested value, and fund switches make the true figure unrecoverable"} — ₹${result.totalInvestedValue.toLocaleString("en-IN")} invested is estimated per holding, proportional to current value. This is an estimate, not a printed figure.`);
@@ -9153,6 +11506,36 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
     if (acct) { setInstitution(acct.institution); setNickname(acct.nickname); }
   }
 
+  async function lookUpRate() {
+    if (!fx || !fx.code) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(asOfDate || "")) { setFx((p) => ({ ...p, status: "failed", problems: ["the statement has no date to ask the rate for"] })); return; }
+    setFx((p) => ({ ...p, status: "looking", problems: [] }));
+    const model = aiModel === "custom" ? customModelId.trim() : aiModel;
+    try {
+      const r = await askRate(fx.code, asOfDate, apiKey, model);
+      setFx((p) => (r.rate != null && Number.isFinite(r.rate)
+        ? { ...p, status: r.ok ? "found" : "failed", problems: r.problems || [], rate: String(r.rate), rateDate: r.rateDate || "", kind: r.kind || null, source: r.source || null, sources: r.sources || [], by: r.by }
+        : { ...p, status: "failed", problems: r.problems || ["no rate was found"], by: null }));
+    } catch (err) { setFx((p) => ({ ...p, status: "failed", problems: [err.message || "the rate could not be asked for"] })); }
+  }
+  /** The person confirms the rate on the card: only now are the holdings converted. */
+  function confirmRate() {
+    if (!fx) return;
+    const rate = Number(String(fx.rate).replace(/,/g, ""));
+    const rateInfo = { code: fx.code, rate, rateDate: fx.rateDate, kind: fx.by === "typed" ? "typed by you" : fx.kind, source: fx.by === "typed" ? "you" : fx.source, by: fx.by === "search" || fx.by === "ai-estimate" || fx.by === "typed" ? fx.by : "typed" };
+    const rows = convertHoldings(fx.printedHoldings, rateInfo);
+    setParsedHoldings(rows);
+    setStatedInvested(fx.printedInvested != null ? String(convertTotal(fx.printedInvested, rate)) : "");
+    setStatedCurrent(fx.printedCurrent != null ? String(convertTotal(fx.printedCurrent, rate)) : "");
+    setFx((p) => ({ ...p, confirmed: true, by: rateInfo.by }));
+  }
+  /** "Change rate": back to the figures as printed and the card. */
+  function reopenRate() {
+    setParsedHoldings(fx.printedHoldings);
+    setStatedInvested(fx.printedInvested != null ? String(fx.printedInvested) : ""); setStatedCurrent(fx.printedCurrent != null ? String(fx.printedCurrent) : "");
+    setFx((p) => ({ ...p, confirmed: false }));
+  }
+
   /** Final write step: resolves or creates the investment account (respecting the
    *  Free-tier limit and read-only enforcement), decides which totals to trust -
    *  the statement's own printed total where it matches the sum of individual
@@ -9162,6 +11545,7 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
    *  against the previous one. */
   function commitImport() {
     if (!parsedHoldings || !asOfDate) { showToast("Enter the holding/statement date before importing."); return; }
+    if (fx && !fx.confirmed) { showToast("Confirm the rate first: this statement is not in rupees."); return; }
     const included = parsedHoldings.filter((h) => h.include);
     if (included.length === 0) { showToast("No holdings selected to import."); return; }
     const accountType = ACCOUNT_TYPE_BY_DOC_TYPE[classification.documentType];
@@ -9179,14 +11563,7 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
       showToast(`"${account.nickname}" is read-only on the Free plan — go to Accounts to switch which account stays active, or upgrade.`);
       return;
     }
-    let accountId;
-    if (account) {
-      accountId = account.id;
-    } else {
-      accountId = uid("acc");
-      const newAccount = { id: accountId, institution, nickname: nickname || institution, type: accountType, uploadHistory: [] };
-      setAccounts((prev) => [...prev, newAccount]);
-    }
+    const accountId = account ? account.id : uid("acc");
 
     const trustedTotals = reconciliation.hasAnyStatedTotal
       ? {
@@ -9207,11 +11584,19 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
         units: h.units, avgCost: h.avgCost, currentPrice: h.currentPrice,
         investedValue: h.investedValue, currentValue: h.currentValue, status: h.status,
         derived: h.derived,
+        // A brokerage line (V5.7 step 8): its ticker, its kind, and the printed figures with the rate that made the rupee value.
+        ...(h.ticker ? { ticker: h.ticker } : {}), ...(h.holdingKind ? { holdingKind: h.holdingKind } : {}), ...(h.fx ? { fx: h.fx } : {}),
       })),
     };
-    setHoldingSnapshots((prev) => [...prev, snapshot]);
-    setAccounts((prev) => prev.map((a) => (a.id === accountId ? { ...a, uploadHistory: [...(a.uploadHistory || []), { batchId: snapshot.batchId, snapshotId: snapshot.id, asOfDate, importedAt: snapshot.importedAt, holdingCount: included.length }] } : a)));
+    // V5.4: the account (if new), the snapshot, its upload entry and the numbers the statement printed (V5.2b) are
+    // written in ONE step, after the seventh identity is checked; if anything is refused, nothing is written.
+    const done = commitHoldings({
+      account: { ...(account ? { id: account.id, institution: account.institution, nickname: account.nickname, type: account.type } : { id: accountId, institution, nickname: nickname || institution, type: accountType }), ...(ASSET_LABEL_BY_DOC_TYPE[classification.documentType] ? { assetSubtype: ASSET_LABEL_BY_DOC_TYPE[classification.documentType] } : {}) },
+      snapshot, identifiers: readIds,
+    });
+    if (!done.ok) { showToast(`Nothing was imported. ${done.problems.join(" ")}`); return; }
     showToast(`Imported ${included.length} holdings as of ${asOfDate}.`);
+    if (importCardsFor) { setAskAccountId(accountId); return; } // asked here when the statement raises a question; with none, the effect resets the flow
     resetFlow();
   }
 
@@ -9221,6 +11606,28 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
   };
 
   const headers = classification && rawRows ? (rawRows[classification.headerRowIndex] || []).map((h) => (h ?? "").toString().trim()) : [];
+
+  if (askAccountId && askCards.length > 0) {
+    return (
+      <div data-testid="import-cards">
+        <p className="bw-lead">Imported. {askCards.length === 1 ? "One thing" : askCards.length + " things"} to check about this account. Anything you leave stays on Home.</p>
+        {askCards.map((c) => (
+          <div key={c.key} style={{ padding: "12px 14px", border: "1px solid var(--line)", borderRadius: 8, marginBottom: 12 }}>
+            <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 4 }}>{c.meta}</div>
+            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }} data-testid={c.fundName ? "fundname-ask" : "charge-ask"}>{c.ask}</div>
+            {c.why && <div style={{ fontSize: 12.5, lineHeight: 1.45, color: "var(--ink-soft)", marginBottom: 8 }} data-testid={c.fundName ? "fundname-why" : "charge-why"}>{c.why}</div>}
+            <div style={{ fontSize: 12.5, lineHeight: 1.5, marginBottom: 10 }} data-testid={c.fundName ? "fundname-rows" : "charge-rows"}>
+              {(c.fundRows || c.chargeRows || []).map((x, i) => <div key={i} style={{ marginBottom: 6 }}><b>{x.label}</b><br />{x.text}</div>)}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {c.choices.map((x, i) => <button key={x} className="bw-btn small" data-testid={c.fundName ? (i === 0 ? "fundname-yes" : "fundname-no") : (i === 0 ? "charge-yes" : i === 1 ? "charge-own" : "charge-no")} onClick={() => onAnswerCard(c, { choice: x })}>{x}</button>)}
+              <button className="bw-btn ghost small" data-testid={c.fundName ? "fundname-later" : "charge-later"} onClick={() => setAskSkipped((p) => [...p, c.key])}>Not now</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -9350,12 +11757,23 @@ function InvestmentImportFlow({ accounts, setAccounts, holdingSnapshots, setHold
         </div>
       )}
 
-      {confirmed && parsedHoldings && (
+      {confirmed && parsedHoldings && fx && !fx.confirmed && (
+        <FxCard fx={{ ...fx, statementDate: asOfDate }} fmt={inr} onChoose={(c) => setFx((p) => ({ ...p, code: c }))} onLook={lookUpRate} onCancel={resetFlow} onDate={setAsOfDate}
+          onEdit={(patch) => setFx((p) => ({ ...p, ...patch, by: "typed", status: "idle", sources: [], kind: null, source: null }))} onConfirm={confirmRate} />
+      )}
+      {confirmed && parsedHoldings && !(fx && !fx.confirmed) && (
         <div style={{ marginTop: 16 }}>
           <div style={{ fontSize: 12.5, color: "var(--ink-soft)", marginBottom: 10 }}>
             Found {parsedHoldings.length} holdings as of {asOfDate || "—"} — review below, untick anything that isn't
             really a holding, then import.
           </div>
+          {fx && fx.confirmed && (
+            <div data-testid="fx-note" style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 10 }}>
+              Converted from {fx.code} at {fx.rate} rupees for {fx.rateDate}{fx.by === "ai-estimate" ? " (estimated by AI, checked by you)" : fx.by === "typed" ? " (typed by you)" : fx.kind ? " (" + fx.kind + ")" : ""}. The rupee value stays at this rate.
+              <button className="bw-btn ghost small" style={{ marginLeft: 8 }} data-testid="fx-change" onClick={reopenRate}>Change rate</button>
+            </div>
+          )}
+          <ReadNumbers found={readIds} />
 
           {reconciliation && (
             (() => {
@@ -9497,13 +11915,24 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
   const [wrongPassword, setWrongPassword] = useState(false);
   const [password, setPassword] = useState("");
   const [pendingPdfFile, setPendingPdfFile] = useState(null);
+  const [readIds, setReadIds] = useState({}); // the loan account number the schedule printed (V5.2b)
+  const [loanTerms, setLoanTerms] = useState(null); // loan-level terms the schedule printed (sanctioned amount, term, current EMI...), 3 Dec
+  const [firstEmiAnswer, setFirstEmiAnswer] = useState(""); // the date of the loan's first EMI, asked only when the schedule numbers its rows and prints no dates (backlog 678), 3 Dec
 
   const debtAccounts = useMemo(() => accounts.filter((a) => a.type === "debt"), [accounts]);
+
+  // Rows that print only a due date or an instalment number get their month from that date (731, 8 Dec): one rule, the due date; no arrears or advance question.
+  const placed = useMemo(() => (parsedEntries
+    ? placeLoanRows({ entries: parsedEntries.entries, adjustments: parsedEntries.adjustments, firstEmiDate: firstEmiAnswer || (loanTerms && loanTerms.firstEmiDate) })
+    : null), [parsedEntries, firstEmiAnswer, loanTerms]);
+  const waitingOnFirstEmi = !!(placed && placed.needs === "firstEmiDate");
+  // Rows with no month yet cannot be put in order, so the check that each row opens where the last closed waits until they are placed.
+  const continuityGaps = !parsedEntries ? [] : parsedEntries.entries.some((e) => !e.period) ? (placed && placed.unplaced === 0 ? checkLoanContinuity(placed.entries, placed.adjustments) : []) : parsedEntries.continuityGaps;
 
   function resetFlow() {
     setFileName(""); setRawRows(null); setError(null);
     setClassification(null); setParsedEntries(null);
-    setSelectedAccountId("__new__"); setInstitution(""); setNickname(""); setLoanType("Home Loan");
+    setSelectedAccountId("__new__"); setInstitution(""); setNickname(""); setLoanType("Home Loan"); setReadIds({}); setLoanTerms(null); setFirstEmiAnswer("");
   }
 
   const DEBT_CLASSIFY_SCHEMA = {
@@ -9573,6 +12002,15 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
       loanType: { type: "STRING", nullable: true, enum: ["Home Loan", "Car Loan", "Personal Loan", "Education Loan", "Loan Against Property", "Other"], description: "Best guess from context; null if unclear." },
       originalPrincipal: { type: "NUMBER", nullable: true, description: "Only if explicitly printed as the sanctioned/original loan amount — never computed or estimated." },
       interestRate: { type: "NUMBER", nullable: true, description: "Only if explicitly printed as the interest rate (annual %) — never computed or estimated." },
+      statementLoanAccountNumber: { type: "STRING", nullable: true, description: "The loan account number exactly as printed, including any X or * masking. Null if not printed. Never guess." },
+      originalTermMonths: { type: "NUMBER", nullable: true, description: "The original sanctioned term in months, only if printed (for example 'Original sanction term: 180')." },
+      currentEmi: { type: "NUMBER", nullable: true, description: "The CURRENT EMI as printed in the loan summary, not the EMI of the last row. Null if not printed." },
+      rateType: { type: "STRING", nullable: true, enum: ["fixed", "floating"], description: "Only if the document says so (for example 'variable rate' or 'floating'); null otherwise." },
+      productCode: { type: "STRING", nullable: true, description: "The loan product code or name exactly as printed (for example '576 - RESIDENT PLOT PURCHASE LOAN'). Null if not printed." },
+      documentDate: { type: "STRING", nullable: true, description: "The date printed on the document itself (YYYY-MM-DD). Never today's date and never a date inside a row; null if none is printed." },
+      emiMode: { type: "STRING", nullable: true, enum: ["arrears", "advance"], description: "Only if the document itself says in words when the EMI is paid (for example 'Advance EMI', 'EMI in advance', 'EMI in arrears', 'Repayment mode: arrears'). Never infer it from the dates or the figures; null when the page does not say." },
+      emiModeText: { type: "STRING", nullable: true, description: "The words that say it, exactly as printed. Null when emiMode is null." },
+      firstEmiDate: { type: "STRING", nullable: true, description: "The first EMI date or EMI start date (YYYY-MM-DD) as printed in the loan summary. Null if not printed." },
       isComplete: { type: "BOOLEAN", description: "True only if every installment period visible across all the provided images has been included below." },
       periods: {
         type: "ARRAY",
@@ -9580,8 +12018,17 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
         items: {
           type: "OBJECT",
           properties: {
-            period: { type: "STRING", description: "The period's date, in YYYY-MM-DD or YYYY-MM form, exactly as identifiable from the row (a due date, installment date, or month label)." },
+            period: { type: "STRING", description: "The period as printed on the row: a From Date to To Date range, a month label, or a due date." },
+            fromDate: { type: "STRING", nullable: true, description: "The row's From Date (YYYY-MM-DD), only if the table has a From Date column. Never a due date, a month or an instalment number turned into a date." },
+            month: { type: "STRING", nullable: true, description: "The month the row is for (YYYY-MM), only if the table prints a month or a month label (for example 'Jan 2026') and no From Date. Null otherwise." },
+            instalmentNumber: { type: "NUMBER", nullable: true, description: "The instalment number (No., Sr. No., Instalment No.), if the table has one. Null otherwise." },
+            toDate: { type: "STRING", nullable: true, description: "The row's To Date (YYYY-MM-DD), if the table has one." },
+            dueDate: { type: "STRING", nullable: true, description: "The date the EMI is due or debited (YYYY-MM-DD), only if the table has a Due Date or EMI Date column. Never the From or To date; null when the page prints none." },
             openingBalance: { type: "NUMBER", nullable: true },
+            adjustment: { type: "NUMBER", nullable: true, description: "The figure in a Prep / Adj / Disb (prepayment, adjustment, disbursement) column, as printed, if the row has one. Null otherwise." },
+            rate: { type: "NUMBER", nullable: true, description: "The interest rate printed on this row (annual %, for example 9.2), if the table has a rate column." },
+            months: { type: "NUMBER", nullable: true, description: "The Months column, if there is one." },
+            emiReceivable: { type: "NUMBER", nullable: true, description: "The EMI Receivable column, if there is one." },
             emi: { type: "NUMBER", nullable: true, description: "The installment amount for this period, if printed — often labeled EMI or Installment Amount." },
             principal: { type: "NUMBER", nullable: true },
             interest: { type: "NUMBER", nullable: true },
@@ -9594,7 +12041,7 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
     required: ["isComplete", "periods"],
   };
 
-  async function callDebtPdfExtract(images) {
+  async function callDebtPdfExtract(images, imageType = "image/png") {
     const effectiveModel = aiModel === "custom" ? customModelId.trim() : aiModel;
     const prompt = [
       "You are looking at page images of a LOAN AMORTIZATION SCHEDULE — a period-by-period table showing, for",
@@ -9603,9 +12050,24 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
       "compute, estimate, or invent a value, even if others would let you calculate it; that check happens",
       "separately, afterward, in code. Skip any row that is a section header, a totals row, or a loan-summary",
       "line (sanctioned amount, tenure, rate) rather than a real installment period.",
+      "Also report statementLoanAccountNumber — the loan account number exactly as printed, including any X or *",
+      "masking — or null if it is not printed. Never guess or complete a masked number.",
+      "Do not include the borrower's name or address anywhere in your response.",
+      "Each row covers a period. If the table has From Date and To Date columns, give them as fromDate and toDate (YYYY-MM-DD).",
+      "If the table prints only a month (for example 'Jan 2026'), give month as YYYY-MM and leave fromDate and toDate null. If it prints only a due date, give dueDate and leave fromDate, toDate and month null. If it prints only an instalment number, give instalmentNumber and leave the dates null. Never turn one of these into another, and never work out a date that is not printed.",
+      "If the table also prints an instalment number, read it as instalmentNumber whatever else it prints.",
+      "If the table has a Prep / Adj / Disb column, put its figure in adjustment. A row that has only that amount and",
+      "no EMI, principal or interest is a disbursement or a prepayment: still include it, with emi, principal and interest as 0.",
+      "If the table has a rate (ROI), Months or EMI Receivable column, read them for every row.",
+      "If the table has a Due Date or EMI Date column (the day the EMI is taken), read it as dueDate. Never copy the From or To date into it, and leave it null when there is no such column.",
+      "From the loan summary at the top read originalPrincipal (the loan amount), interestRate, originalTermMonths, currentEmi",
+      "(the CURRENT EMI printed there, not the last row's), rateType and productCode. documentDate is the date printed on the",
+      "document itself, never today's date.",
+      "Also read, only if the document says it in words, emiMode (arrears or advance) with the exact words in emiModeText, for example 'Advance EMI' or 'EMI in arrears'. Never work it out from the dates or the numbers. firstEmiDate is the first EMI date or EMI start date printed in the loan summary, or null.",
+      "Read every figure digit by digit, in the column it sits under. If a figure is smudged, cut off or you are not sure, return null for it rather than a guess.",
     ].join("\n");
     const parts = [
-      ...images.map((base64) => ({ inlineData: { mimeType: "image/png", data: base64 } })),
+      ...images.map((base64) => ({ inlineData: { mimeType: imageType, data: base64 } })),
       { text: prompt },
     ];
     const response = await fetch(
@@ -9645,39 +12107,31 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
    *  runLocalParse uses for CSV-parsed rows, to vision-extracted rows instead —
    *  extraction method and validation stay fully decoupled. */
   function processExtractedPeriods(rawPeriods) {
-    const entries = [];
-    let skippedCount = 0;
-    rawPeriods.forEach((row) => {
-      const rawPeriod = (row.period || "").toString().trim();
-      if (!rawPeriod) { skippedCount += 1; return; }
-      const parsedDate = parseDateStr(rawPeriod);
-      const period = isLikelyValidDate(parsedDate) ? parsedDate.slice(0, 7) : rawPeriod.slice(0, 7);
-      const opening = row.openingBalance ?? 0, principal = row.principal ?? 0, interest = row.interest ?? 0, closing = row.closingBalance ?? 0;
-      const emi = row.emi ?? Math.round((principal + interest) * 100) / 100;
-      if (opening === 0 && principal === 0 && interest === 0 && closing === 0) { skippedCount += 1; return; }
-      const entry = { period, openingBalance: opening, emi, principal, interest, closingBalance: closing };
-      const recon = reconcileDebtEntry(entry);
-      entries.push({ ...entry, ...recon, include: true });
-    });
-    return { entries, skippedCount };
+    return buildLoanRows(rawPeriods); // keyed by From Date, a range is accepted, disbursements kept apart (loanSchedule.js)
   }
 
-  async function handlePdfFile(f, pwd) {
+  async function handlePdfFile(f, pwd, photo) {
     if (!apiKey) {
       setError("Add your Gemini API key in Upload → PDF (AI-assisted) first — reading this schedule needs it.");
       return;
     }
     setBusy(true); setNeedsPassword(false); setWrongPassword(false);
     try {
-      const { images, truncated } = await renderPdfPagesAsImages(f, pwd || undefined);
+      const { images, truncated } = photo ? { images: [photo.base64], truncated: false } : await renderPdfPagesAsImages(f, pwd || undefined);
       if (images.length === 0) { setError("Couldn't render any pages from that PDF."); return; }
-      const result = await callDebtPdfExtract(images);
-      const { entries, skippedCount } = processExtractedPeriods(result.periods || []);
-      if (entries.length === 0) { setError("Couldn't find any installment periods in that PDF."); return; }
+      const result = await callDebtPdfExtract(images, photo ? photo.mimeType : "image/png");
+      const { entries, adjustments, skippedCount } = processExtractedPeriods(result.periods || []);
+      if (entries.length === 0) { setError(photo ? "Couldn't find any installment periods in that photo." : "Couldn't find any installment periods in that PDF."); return; }
       setInstitution(result.institution || "");
       if (result.loanType) setLoanType(result.loanType);
-      const continuityGaps = checkDebtScheduleContinuity(entries);
-      setParsedEntries({ entries, continuityGaps });
+      setReadIds(cleanFound({ loanAccountNumber: result.statementLoanAccountNumber }));
+      setLoanTerms(cleanLoanTerms({
+        sanctionedAmount: result.originalPrincipal, currentRate: result.interestRate, originalTermMonths: result.originalTermMonths,
+        currentEmi: result.currentEmi, rateType: result.rateType, productCode: result.productCode, documentDate: result.documentDate,
+        emiMode: result.emiMode, emiModeText: result.emiModeText, firstEmiDate: result.firstEmiDate,
+      }));
+      const continuityGaps = checkLoanContinuity(entries, adjustments);
+      setParsedEntries({ entries, adjustments, continuityGaps });
       if (!result.isComplete) showToast(`Found ${entries.length} periods, but the schedule may have more than could be read in one pass — check the count against your actual schedule.`);
       else if (skippedCount > 0) showToast(`Skipped ${skippedCount} row${skippedCount === 1 ? "" : "s"} that didn't look like a real installment period.`);
       if (truncated) showToast("This PDF has more pages than could be read — only the first several were checked.");
@@ -9700,6 +12154,10 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
     setFileName(f.name);
     if (/\.pdf$/i.test(f.name)) {
       await handlePdfFile(f, initialPassword || "");
+      return;
+    }
+    if (isPhotoFile(f)) {
+      try { await handlePdfFile(f, "", await readPhotoFile(f)); } catch (err) { setError(err.message || "Couldn't read that photo."); }
       return;
     }
     if (!apiKey) {
@@ -9780,8 +12238,9 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
 
   function commitImport() {
     if (!parsedEntries) return;
+    if (waitingOnFirstEmi) { showToast("Say when this loan's first EMI is taken before importing."); return; }
     let account = selectedAccountId !== "__new__" ? accounts.find((a) => a.id === selectedAccountId) : null;
-    const included = parsedEntries.entries.filter((e) => e.include);
+    const included = placed.entries.filter((e) => e.include);
     if (included.length === 0) { showToast("No periods selected to import."); return; }
     if (!account && !canCreateAccount(accounts, effectiveTier, "debt")) {
       showToast(
@@ -9795,13 +12254,24 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
       return;
     }
     if (!account) {
-      account = { id: uid("acc"), type: "debt", institution, nickname: nickname || institution, loanType };
+      account = withIdentifiers({ id: uid("acc"), type: "debt", institution, nickname: nickname || institution, loanType }, readIds);
       setAccounts((prev) => [...prev, account]);
+    } else if (Object.keys(readIds).length) {
+      setAccounts((prev) => prev.map((a) => (a.id === account.id ? withIdentifiers(a, readIds) : a))); // only where the account holds no loan number
     }
     const schedule = {
       id: uid("debt"), accountId: account.id, importedAt: Date.now(),
-      entries: included.map((e) => ({ period: e.period, openingBalance: e.openingBalance, emi: e.emi, principal: e.principal, interest: e.interest, closingBalance: e.closingBalance })),
+      entries: included.map((e) => {
+        const row = { period: e.period, openingBalance: e.openingBalance, emi: e.emi, principal: e.principal, interest: e.interest, closingBalance: e.closingBalance };
+        ["fromDate", "toDate", "dueDate", "instalmentNumber", "adjustment", "rate", "months", "emiReceivable"].forEach((k) => { if (e[k] !== undefined && e[k] !== null) row[k] = e[k]; });
+        return row;
+      }),
     };
+    // Disbursements and prepayments sit beside the instalments, never among them, so every month still has one instalment row.
+    const adjustmentRows = (placed.adjustments || []).filter((a) => a.include);
+    if (adjustmentRows.length) schedule.adjustments = adjustmentRows.map((a) => ({ period: a.period, fromDate: a.fromDate, toDate: a.toDate, kind: a.kind, amount: a.amount, openingBalance: a.openingBalance, closingBalance: a.closingBalance }));
+    const termsOut = firstEmiAnswer && !(loanTerms && loanTerms.firstEmiDate) ? { ...(loanTerms || {}), firstEmiDate: firstEmiAnswer } : loanTerms; // the date the person gave, kept with the terms
+    if (termsOut && Object.keys(termsOut).length) schedule.terms = termsOut;
     setDebtSchedules((prev) => [...prev, schedule]);
     showToast(`Imported ${included.length} periods for ${account.nickname}.`);
     resetFlow();
@@ -9820,9 +12290,9 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
 
       {!rawRows && (
         <label className="bw-dropzone">
-          <input type="file" accept=".csv,.xlsx,.xls,.pdf" onChange={(e) => handleFile(e.target.files[0])} />
+          <input type="file" accept=".csv,.xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp" onChange={(e) => handleFile(e.target.files[0])} />
           <Upload size={22} style={{ marginBottom: 8 }} />
-          <div style={{ fontSize: 13, fontWeight: 600 }}>Click to choose a CSV, Excel, or PDF file</div>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Click to choose a CSV, Excel, or PDF file, or a photo of the page</div>
           <div style={{ fontSize: 11.5, marginTop: 4 }}>The full schedule, not just this month — one import covers the whole tenure</div>
         </label>
       )}
@@ -9893,40 +12363,74 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
 
       {parsedEntries && (
         <div style={{ marginTop: 18 }}>
+          <ReadNumbers found={readIds} />
           <div style={{
             display: "flex", alignItems: "center", gap: 9, fontSize: 12.5, padding: "10px 14px", marginBottom: 14,
-            border: `1px solid ${unreconciledCount === 0 && parsedEntries.continuityGaps.length === 0 ? "var(--teal)" : "var(--rust)"}`, borderRadius: 6,
+            border: `1px solid ${unreconciledCount === 0 && continuityGaps.length === 0 ? "var(--teal)" : "var(--rust)"}`, borderRadius: 6,
           }}>
-            {unreconciledCount === 0 && parsedEntries.continuityGaps.length === 0 ? (
+            {unreconciledCount === 0 && continuityGaps.length === 0 ? (
               <><Check size={14} color="var(--teal)" /> All {parsedEntries.entries.length} periods reconcile — each period's own EMI/Principal/Interest/Closing arithmetic checks out, and periods connect to each other cleanly.</>
             ) : (
               <><AlertCircle size={14} color="var(--rust)" />
                 {unreconciledCount > 0 && `${unreconciledCount} period${unreconciledCount === 1 ? "" : "s"} don't reconcile internally. `}
-                {parsedEntries.continuityGaps.length > 0 && `${parsedEntries.continuityGaps.length} gap${parsedEntries.continuityGaps.length === 1 ? "" : "s"} found between periods. `}
+                {continuityGaps.length > 0 && `${continuityGaps.length} gap${continuityGaps.length === 1 ? "" : "s"} found between periods. `}
                 Review flagged rows below before importing.
               </>
             )}
           </div>
 
+          {loanTerms && Object.keys(loanTerms).length > 0 && (
+            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 10 }}>
+              Read from the page:{" "}
+              {[
+                loanTerms.sanctionedAmount && `loan amount ${inr(loanTerms.sanctionedAmount)}`,
+                loanTerms.currentRate && `rate ${loanTerms.currentRate}%${loanTerms.rateType ? ` (${loanTerms.rateType})` : ""}`,
+                loanTerms.originalTermMonths && `${loanTerms.originalTermMonths} months`,
+                loanTerms.currentEmi && `current EMI ${inr(loanTerms.currentEmi)}`,
+                loanTerms.productCode,
+                loanTerms.documentDate && `dated ${loanTerms.documentDate}`,
+              ].filter(Boolean).join(" · ")}
+              . Check these against the page; a misread digit here is not caught by the row arithmetic.
+            </div>
+          )}
+          {(parsedEntries.adjustments || []).length > 0 && (
+            <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 10 }}>
+              Disbursements and prepayments (kept with the schedule, not counted as instalments):{" "}
+              {parsedEntries.adjustments.map((a) => `${a.fromDate || a.period} ${a.kind} ${inr(Math.abs(a.amount))}${a.reconciled ? "" : " (balances don't add up)"}`).join(" · ")}
+            </div>
+          )}
+          {waitingOnFirstEmi && (
+            <div data-testid="firstemi-card" style={{ border: "1px solid var(--ochre)", borderRadius: 6, padding: "12px 14px", marginBottom: 14 }}>
+              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>When is this loan's first EMI taken?</div>
+              <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>
+                This schedule numbers its instalments but prints no dates. The date of instalment 1 puts every row on the calendar.
+              </div>
+              <input type="date" data-testid="firstemi-date" aria-label="Date of the first EMI" value={firstEmiAnswer} onChange={(ev) => setFirstEmiAnswer(ev.target.value)} />
+            </div>
+          )}
           <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: 6, maxHeight: 400, overflowY: "auto" }}>
             <table className="bw-table">
               <thead>
                 <tr>
-                  <th>Period</th><th style={{ textAlign: "right" }}>Opening</th><th style={{ textAlign: "right" }}>EMI</th>
+                  <th>Period</th><th style={{ textAlign: "right" }}>Rate %</th><th style={{ textAlign: "right" }}>Opening</th><th style={{ textAlign: "right" }}>EMI</th>
                   <th style={{ textAlign: "right" }}>Principal</th><th style={{ textAlign: "right" }}>Interest</th>
                   <th style={{ textAlign: "right" }}>Closing</th><th></th><th>Include</th>
                 </tr>
               </thead>
               <tbody>
-                {parsedEntries.entries.map((e, i) => (
+                {parsedEntries.entries.map((e0, i) => { const e = placed.entries[i] || e0; return (
                   <tr key={i}>
-                    <td>{e.period}</td>
+                    <td>{e.fromDate || (e.period ? (e.dueDate || e.instalmentNumber ? `${e.period} (${e.dueDate ? "due " + e.dueDate : "no. " + e.instalmentNumber})` : e.period) : (e.dueDate ? `due ${e.dueDate}` : `no. ${e.instalmentNumber}`))}</td>
+                    <td className="bw-amt">{e.rate != null ? e.rate : ""}</td>
                     <td className="bw-amt debit">{inr(e.openingBalance)}</td>
                     <td className="bw-amt debit">{inr(e.emi)}</td>
                     <td className="bw-amt debit">{inr(e.principal)}</td>
                     <td className="bw-amt debit">{inr(e.interest)}</td>
                     <td className="bw-amt debit">{inr(e.closingBalance)}</td>
-                    <td>{!e.reconciled && <AlertCircle size={13} color="var(--rust)" titleAccess="Doesn't reconcile" />}</td>
+                    <td>
+                      {!e.reconciled && <AlertCircle size={13} color="var(--rust)" titleAccess="Doesn't reconcile" />}
+                      {e.rateOk === false && <AlertCircle size={13} color="var(--ochre)" titleAccess={`Interest doesn't fit this row's rate (${e.rate}%): check the digits`} />}
+                    </td>
                     <td>
                       <input type="checkbox" checked={e.include} onChange={(ev) => {
                         const v = ev.target.checked;
@@ -9934,13 +12438,13 @@ function DebtImportFlow({ accounts, setAccounts, debtSchedules, setDebtSchedules
                       }} />
                     </td>
                   </tr>
-                ))}
+                ); })}
               </tbody>
             </table>
           </div>
 
           <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
-            <button className="bw-btn" onClick={commitImport}><Check size={14} /> Import {parsedEntries.entries.filter((e) => e.include).length} periods</button>
+            <button className="bw-btn" disabled={!!waitingOnFirstEmi} title={waitingOnFirstEmi ? "Say when this loan's first EMI is taken first" : undefined} onClick={commitImport}><Check size={14} /> Import {parsedEntries.entries.filter((e) => e.include).length} periods</button>
             <button className="bw-btn ghost" onClick={resetFlow}><X size={14} /> Cancel</button>
           </div>
         </div>
@@ -9979,7 +12483,14 @@ const DOCUMENT_CATEGORY_LABELS = {
   credit_card_statement: "Credit card statement",
   investment_holding: "Investment holding (stocks/MF/NPS/ULIP)",
   debt_schedule: "Loan amortization schedule",
-  other_investment_statement: "Other investment (PF/Gold/Property)",
+  loan_account_summary: "Loan account summary",
+  loan_account_statement: "Loan account statement",
+  insurance_policy: "Insurance policy",
+  fd_receipt: "Fixed or recurring deposit receipt",
+  sgb_certificate: "Gold bond certificate (not in demat)",
+  pf_passbook: "PF or PPF passbook",
+  other_investment_statement: "Other investment (Gold/Property/other)",
+  investment_unclear: "Investment document (market or other not clear)",
   unknown: "Unknown",
 };
 
@@ -10134,10 +12645,13 @@ function AmountBehaviorCell({ t, groupKey, frequencyClass, amountBehaviors, merc
   if (!ab || ab.amountBehavior === "Not Yet Determined") {
     return <span style={{ color: "var(--ink-soft)", fontSize: 10.5 }}>Not yet determined</span>;
   }
-  const detail = `${ab.observationCount} occurrence${ab.observationCount === 1 ? "" : "s"} · ${Math.round(ab.consistencyRatio * 100)}% within ±${Math.round(ab.deviationThreshold * 100)}% of median · ${ab.confidence} confidence`;
+  const detail = ab.stepChange
+    ? `Raised from ${inr(ab.stepChange.from)} to ${inr(ab.stepChange.to)}, the last ${ab.stepChange.payments} payments · ${ab.observationCount} occurrences · ${ab.confidence} confidence`
+    : `${ab.observationCount} occurrence${ab.observationCount === 1 ? "" : "s"} · ${Math.round(ab.consistencyRatio * 100)}% within ±${Math.round(ab.deviationThreshold * 100)}% of median · ${ab.confidence} confidence`;
   return (
     <span title={detail} style={{ color: ab.amountBehavior === "Fixed" ? "var(--teal)" : "var(--ochre)", fontWeight: 500 }}>
       {AMOUNT_BEHAVIOR_PLAIN[ab.amountBehavior] || ab.amountBehavior}
+      {ab.stepChange && <span style={{ color: "var(--ink-soft)", fontWeight: 400, fontSize: 10.5 }}> · was {inr(ab.stepChange.from)}</span>}
     </span>
   );
 }
@@ -10158,32 +12672,71 @@ function TxnPeek({ rows }) {
   );
 }
 
-/** Edit one rule in place: pattern and everything it fills in. Only the fields that apply to the chosen category are shown. */
-function RuleEditor({ rule, onSave, onCancel }) {
-  const [v, setV] = useState({ pattern: rule.pattern, category: rule.category || "Expense", subCategory: rule.subCategory || "", frequencyClass: rule.frequencyClass || "", frequency: rule.frequency || "", control: rule.control || "", purpose: rule.purpose || "Personal", group: rule.group || "" });
+/** Edit one rule in place: its match and everything it fills in. Only the fields that apply to the chosen category are shown.
+ *  In a book on the Match model (V5.3b.3) the match is three labelled fields: counterparty text, remark text, contains or equals (V5.3b.4, backlog 488);
+ *  in any other book it stays the one Pattern box, so such a book behaves as before. The Save button says how many rows the save would change. */
+function RuleEditor({ rule, rules = [], transactions = [], onSave, onCancel }) {
+  const onModel = bookUsesMatchModel(rules);
+  const m0 = editorMatchOf(rule);
+  const [v, setV] = useState({ pattern: rule.pattern, text: m0.text, remark: m0.remark, mode: m0.mode, category: rule.category || "Expense", subCategory: rule.subCategory || "", frequencyClass: rule.frequencyClass || "", frequency: rule.frequency || "", control: rule.control || "", necessity: rule.necessity || "", purpose: rule.purpose || "Personal", group: rule.group || "" });
   const set = (k, x) => setV((c) => ({ ...c, [k]: x }));
   const subs = subCategoryOptionsFor(v.category), freqOk = isFrequencyEligible(v.frequencyClass);
-  const valid = v.pattern.trim().length > 0;
+  const valid = onModel ? matchIsValid(v) : v.pattern.trim().length > 0;
   const field = { padding: "5px 8px", borderRadius: 6, border: "1px solid var(--line)", font: "inherit", fontSize: 12.5 };
-  function save() {
-    const pattern = v.pattern.trim().toLowerCase();
-    onSave({ ...rule, pattern, category: v.category, subCategory: subs.length ? v.subCategory || null : null, frequencyClass: v.frequencyClass || null,
-      frequency: freqOk ? v.frequency || "Monthly" : null, control: v.category === "Expense" && v.frequencyClass !== "One-Time" ? v.control || null : null,
-      purpose: v.purpose, group: (v.category === "Expense" || v.category === "Income") && v.group.trim() ? v.group.trim() : null,
-      priority: (rule.source === "system" ? 0 : 1000) + pattern.length });
+  /** The rule as it would be saved. The match is written only when the person changed it; a change makes the rule typed. */
+  function draft() {
+    const pattern = (onModel ? (v.text.trim() || v.remark.trim()) : v.pattern.trim()).toLowerCase();
+    let next = { ...rule, category: v.category, subCategory: subs.length ? v.subCategory || null : keptTag(v.category, rule), frequencyClass: v.frequencyClass || null,
+      frequency: freqOk ? v.frequency || "Monthly" : null, control: v.category === "Expense" && v.necessity && (v.necessity !== (rule.necessity || "") || v.frequencyClass !== (rule.frequencyClass || "")) ? controlOf(v.category, v.frequencyClass, v.necessity, null) : v.category === "Expense" && v.frequencyClass !== "One-Time" ? v.control || null : null, // control follows a changed Necessary / Lifestyle or How often; otherwise it is left as it was
+      purpose: v.purpose, group: (v.category === "Expense" || v.category === "Income") && v.group.trim() ? v.group.trim() : null };
+    if (v.category === "Expense" && v.necessity) next.necessity = v.necessity; else delete next.necessity;
+    if (onModel) { if (matchChanged(rule, v)) next = { ...withMatchFields(next, v), source: "user" }; }
+    else next.pattern = pattern;
+    next.priority = (rule.source === "system" ? 0 : 1000) + next.pattern.length;
+    if (isLibraryRule(rule) && !rule.editedByYou && flagEditedLibraryRules([rule], [next])[0] === next) next.priority = rule.priority; // saving a library rule without changing it does not make it the person's (V5.3b.5)
+    return next;
   }
+  const impact = useMemo(() => (valid ? ruleEditImpact(transactions, rules, rule, draft(), matchRule) : null), [v, rules, transactions]); // eslint-disable-line react-hooks/exhaustive-deps
+  const plural = (n) => n + (n === 1 ? " row" : " rows");
   return (
     <div data-testid="rule-editor" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", padding: "6px 0" }}>
-      <input aria-label="Pattern" style={{ ...field, minWidth: 220, fontFamily: "'IBM Plex Mono', monospace" }} value={v.pattern} onChange={(e) => set("pattern", e.target.value)} />
+      {onModel ? (
+        <div data-testid="rule-match-fields" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "flex-end", width: "100%" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 11, color: "var(--ink-soft)" }}>Counterparty text
+            <input aria-label="Counterparty text" style={{ ...field, minWidth: 200, fontFamily: "'IBM Plex Mono', monospace" }} value={v.text} onChange={(e) => set("text", e.target.value)} />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 11, color: "var(--ink-soft)" }}>Remark text
+            <input aria-label="Remark text" style={{ ...field, minWidth: 200, fontFamily: "'IBM Plex Mono', monospace" }} value={v.remark} onChange={(e) => set("remark", e.target.value)} />
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 11, color: "var(--ink-soft)" }}>Reads
+            <select aria-label="Match mode" style={field} value={v.mode} onChange={(e) => set("mode", e.target.value)}>
+              <option value="contains">contains these words</option>
+              <option value="equals">equals exactly</option>
+            </select>
+          </label>
+          <div style={{ flexBasis: "100%", fontSize: 11, color: "var(--ink-soft)" }}>
+            Fill in either text or both; with both, a payment must match both. Contains: the whole words, in order. Equals: the counterparty exactly, or the remark with the same words in any order.
+            {!rule.matchMode && " This rule still reads the older way; changing the match moves it onto this one."}
+          </div>
+        </div>
+      ) : (
+        <input aria-label="Pattern" style={{ ...field, minWidth: 220, fontFamily: "'IBM Plex Mono', monospace" }} value={v.pattern} onChange={(e) => set("pattern", e.target.value)} />
+      )}
       <select aria-label="Category" style={field} value={v.category} onChange={(e) => setV((c) => ({ ...c, category: e.target.value, subCategory: "", group: "" }))}>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
       {subs.length > 0 && <select aria-label="Sub category" style={field} value={v.subCategory} onChange={(e) => set("subCategory", e.target.value)}><option value="">{"\u2014"}</option>{subs.map((x) => <option key={x}>{x}</option>)}</select>}
       <select aria-label="How often" style={field} value={v.frequencyClass} onChange={(e) => set("frequencyClass", e.target.value)}><option value="">{"\u2014"}</option>{FREQUENCY_CLASSES.map((x) => <option key={x}>{x}</option>)}</select>
       {freqOk && <select aria-label="Repeats every" style={field} value={v.frequency} onChange={(e) => set("frequency", e.target.value)}><option value="">{"\u2014"}</option>{FREQUENCIES.map((x) => <option key={x}>{x}</option>)}</select>}
-      {v.category === "Expense" && v.frequencyClass !== "One-Time" && <select aria-label="Control" style={field} value={v.control} onChange={(e) => set("control", e.target.value)}><option value="">{"\u2014"}</option>{CONTROLS.map((x) => <option key={x}>{x}</option>)}</select>}
+      {v.category === "Expense" && <select aria-label="Necessity" style={field} value={v.necessity} onChange={(e) => set("necessity", e.target.value)}><option value="">{"\u2014"}</option>{NECESSITIES.map((x) => <option key={x}>{x}</option>)}</select>}
       <select aria-label="Purpose" style={field} value={v.purpose} onChange={(e) => set("purpose", e.target.value)}>{PURPOSES.map((x) => <option key={x}>{x}</option>)}</select>
-      {(v.category === "Expense" || v.category === "Income") && <input aria-label="Group" placeholder="Group (optional)" style={{ ...field, width: 150 }} value={v.group} onChange={(e) => set("group", e.target.value)} />}
-      <button className="bw-btn small" disabled={!valid} onClick={save}>Save</button>
+      {(v.category === "Expense" || v.category === "Income") && <input aria-label="Group" placeholder="Spending group (optional)" style={{ ...field, width: 150 }} value={v.group} onChange={(e) => set("group", e.target.value)} />}
+      <button className="bw-btn small" data-testid="rule-save" disabled={!valid} onClick={() => onSave(draft())}>{impact ? "Save \u00B7 " + plural(impact.changes) + " change" : "Save"}</button>
       <button className="bw-btn ghost small" onClick={onCancel}>Cancel</button>
+      {isLibraryRule(rule) && <div data-testid="rule-library-note" style={{ flexBasis: "100%", fontSize: 11.5, color: "var(--ink-soft)" }}>{rule.editedByYou ? "From the merchant library, and changed by you: library corrections are not offered for it." : "From the merchant library. It is your rule now; a library correction is only offered as a card."}</div>}
+      {impact && (
+        <div data-testid="rule-impact" style={{ flexBasis: "100%", fontSize: 11.5, color: "var(--ink-soft)" }}>
+          {plural(impact.keep)} keep this rule{impact.gained ? " \u00B7 " + plural(impact.gained) + " start following it" : ""}{impact.moved ? " \u00B7 " + plural(impact.moved) + " move to another rule" : ""}{impact.unmatched ? " \u00B7 " + plural(impact.unmatched) + " follow no rule (they keep their label)" : ""}. Rows you edited by hand are never touched.
+        </div>
+      )}
     </div>
   );
 }
@@ -10195,28 +12748,52 @@ const conflictSignature = (c) => c.options.map((o) => o.category + "/" + (o.subC
 /** Every conflict to check: (1) two rules that match the same transactions but file them differently - look-alike merchants carrying different
  *  rules; (2) one merchant whose own transactions are filed more than one way. Merchant conflicts the person accepted stay quiet until a new
  *  way of filing appears. Each has the transactions involved. Pure. */
-function computeConflicts(transactions, rules, store) {
+// When a merchant group is made, say at once if its rules overlap or disagree (V5.3e, backlog 583); the person resolves it under Review, Conflicts.
+function groupRuleHint(links, names, txns, rls) {
+  const g = groupOfName(links, names[0]);
+  return g && !groupRuleCheck({ group: g, transactions: txns, rules: rls, deps: RULE_DEPS }).clear ? " Its rules overlap or disagree: see Review, Conflicts." : "";
+}
+function computeConflicts(transactions, rules, store, links) {
   const byId = new Map(transactions.map((t) => [t.id, t]));
   const out = [];
-  overlappingRules(rules, transactions, RULE_DEPS).forEach((o) => out.push({ kind: "rules", id: "r:" + o.a.id + "|" + o.b.id, a: o.a, b: o.b, ids: o.ids }));
+  // A merchant group has one rule for the same payee, and its rules agree (V5.3e, backlog 583): a group whose rules overlap or file its names differently is a conflict to resolve.
+  const groupConflicts = [];
+  for (const g of (links && links.groups) || []) {
+    const chk = groupRuleCheck({ group: g, transactions, rules, deps: RULE_DEPS });
+    if (chk.clear) continue;
+    const key = "g:" + g.id, sig = groupRuleSignature(chk);
+    if (isConflictAccepted(store, key, sig)) continue;
+    groupConflicts.push({ kind: "group", id: key, key, name: g.name, check: chk, sig, ids: chk.rowIds });
+  }
+  const inGroupConflict = (a, b) => groupConflicts.some((g) => g.check.rules.some((r) => r.id === a) && g.check.rules.some((r) => r.id === b));
+  overlappingRules(rules, transactions, RULE_DEPS).forEach((o) => { if (!inGroupConflict(o.a.id, o.b.id)) out.push({ kind: "rules", id: "r:" + o.a.id + "|" + o.b.id, a: o.a, b: o.b, ids: o.ids }); });
+  out.push(...groupConflicts);
   findConflicts(transactions, { merchantKey: mergeKey }).forEach((c) => {
     if (isConflictAccepted(store, c.key, conflictSignature(c))) return;
     const idsM = c.options.flatMap((o) => o.ids);
-    if (out.some((g) => g.kind === "rules" && idsM.every((id) => g.ids.includes(id)))) return; // already shown as a rule conflict
+    if (out.some((g) => (g.kind === "rules" || g.kind === "group") && idsM.every((id) => g.ids.includes(id)))) return; // already shown as a rule conflict
     out.push({ kind: "merchant", id: "m:" + c.key, key: c.key, name: c.name, options: c.options, sig: conflictSignature(c), ids: c.options.flatMap((o) => o.ids) });
   });
   return out.map((g) => ({ ...g, rows: g.ids.map((id) => byId.get(id)).filter(Boolean) }));
 }
 
 /** One list of conflicts, each a group with its transactions directly below (editable). Choosing a rule is choosing it over the other. */
-function ConflictsView({ conflicts, setRules, setTransactions, onAccept, showToast }) {
+function ConflictsView({ conflicts, rules, transactions, setRules, setTransactions, onAccept, showToast }) {
   const ruleLine = (r) => r.category + (r.subCategory ? " / " + r.subCategory : "");
+  // A merchant group's rules: the person picks the rule the whole group takes (V5.3e, backlog 583). Rules fully covered by it are removed, the others take its filing, rows follow.
+  function useGroupRule(g, keepId) {
+    const out = resolveGroupRules({ check: g.check, keepId, transactions, rules, pick: pickRuleFrom, now: new Date().toISOString() });
+    setRules(out.rules); setTransactions(out.transactions);
+    const keep = g.check.rules.find((c) => c.id === keepId);
+    showToast("\u201C" + g.name + "\u201D now follows \u201C" + (keep ? keep.pattern : "") + "\u201D." + (out.removed.length ? " Removed " + out.removed.length + " duplicate rule" + (out.removed.length === 1 ? "" : "s") + "." : "") + (out.aligned ? " " + out.aligned + " other rule" + (out.aligned === 1 ? "" : "s") + " now filed the same way." : ""));
+  }
   function useRule(g, keep, drop) {
     const ids = new Set(g.ids);
     setRules((prev) => prev.filter((r) => r.id !== drop.id));
-    setTransactions((prev) => prev.map((t) => (ids.has(t.id) ? { ...t, category: keep.category, subCategory: keep.subCategory || null, frequencyClass: keep.frequencyClass || t.frequencyClass,
+    const remaining = rules.filter((r) => r.id !== drop.id);
+    setTransactions((prev) => forgetRuleLinks(prev, [drop.id], pickRuleFrom(remaining)).map((t) => (ids.has(t.id) ? { ...t, category: keep.category, subCategory: keep.subCategory || null, frequencyClass: keep.frequencyClass || t.frequencyClass,
       frequency: isFrequencyEligible(keep.frequencyClass || t.frequencyClass) ? keep.frequency || t.frequency || "Monthly" : null,
-      control: keep.category === "Expense" && (keep.frequencyClass || t.frequencyClass) !== "One-Time" ? keep.control || t.control || null : null, purpose: keep.purpose || t.purpose, handEdited: false, matchedRuleId: keep.id } : t)));
+      control: keep.category === "Expense" && (keep.frequencyClass || t.frequencyClass) !== "One-Time" ? keep.control || t.control || null : null, purpose: keep.purpose || t.purpose, handEdited: true, matchedRuleId: keep.id } : t)));
     showToast("Using \u201C" + keep.pattern + "\u201D for these. The other rule was removed.");
   }
   function keepBoth(g) {
@@ -10224,15 +12801,18 @@ function ConflictsView({ conflicts, setRules, setTransactions, onAccept, showToa
     showToast("Kept both rules: different merchants.");
   }
   function confirmMerchant(g, opt) {
-    const ex = opt.exemplar, pattern = (ex.aiKey || normalizeMerchant(ex.description)).toLowerCase(), ids = new Set(g.ids);
+    const ex = opt.exemplar, pattern = (keyOfRow(ex) || normalizeMerchant(ex.description)).toLowerCase(), ids = new Set(g.ids);
     const oldIds = new Set(g.rows.map((t) => t.matchedRuleId).filter(Boolean));
     const eligible = isFrequencyEligible(ex.frequencyClass);
     const fields = { category: opt.category, subCategory: opt.subCategory, frequencyClass: ex.frequencyClass || null, frequency: eligible ? ex.frequency || "Monthly" : null,
       control: opt.category === "Expense" && ex.frequencyClass !== "One-Time" ? ex.control || null : null, purpose: ex.purpose || "Personal", linkedAccountId: linkableAccountTypesFor(opt.category, opt.subCategory).length ? ex.linkedAccountId || null : null };
-    setRules((prev) => { const existing = prev.find((r) => r.pattern.toLowerCase() === pattern); const ruleId = existing ? existing.id : uid("rule");
-      return [...prev.filter((r) => r.id !== ruleId && !(oldIds.has(r.id) && r.source !== "system")), { ...(existing || {}), id: ruleId, pattern, ...fields, source: "learned", priority: pattern.length + 1000 }]; });
-    setTransactions((prev) => prev.map((t) => (ids.has(t.id) ? { ...t, category: fields.category, subCategory: fields.subCategory, handEdited: false,
-      control: fields.category === "Expense" ? t.control || fields.control : null, linkedAccountId: linkableAccountTypesFor(fields.category, fields.subCategory).length ? t.linkedAccountId || null : null } : t)));
+    // The rule these rows now follow: the one that already has this pattern, or a new one. The rules the rows followed before go (backlog 431), so the rows are pointed at the new one.
+    const existing = rules.find((r) => r.pattern.toLowerCase() === pattern); const ruleId = existing ? existing.id : uid("rule");
+    const goneRules = new Set(rules.filter((r) => r.id !== ruleId && oldIds.has(r.id) && r.source !== "system").map((r) => r.id));
+    setRules((prev) => [...prev.filter((r) => r.id !== ruleId && !(oldIds.has(r.id) && r.source !== "system")), { ...(prev.find((r) => r.id === ruleId) || existing || {}), id: ruleId, pattern, ...matchFieldsFor(prev, prev.find((r) => r.id === ruleId) || existing, pattern, g.rows), ...fields, source: "learned", priority: pattern.length + 1000 }]);
+    const remaining = [...rules.filter((r) => r.id !== ruleId && !goneRules.has(r.id)), { id: ruleId, pattern, ...fields, source: "learned", priority: pattern.length + 1000 }];
+    setTransactions((prev) => forgetRuleLinks(prev, goneRules, pickRuleFrom(remaining)).map((t) => (ids.has(t.id) ? { ...t, matchedRuleId: ruleId, category: fields.category, subCategory: fields.subCategory, handEdited: true,
+      control: fields.category === "Expense" ? t.control || fields.control : null, linkedAccountId: linkableAccountTypesFor(fields.category, fields.subCategory).length ? t.linkedAccountId || null : null } : t)), { cause: "rule" }); // the change log says a rule did this (backlog 432)
     showToast("Confirmed " + g.name + " \u2192 " + opt.category + (opt.subCategory ? " / " + opt.subCategory : "") + ".");
   }
   function editTxn(t, patch) {
@@ -10247,7 +12827,16 @@ function ConflictsView({ conflicts, setRules, setTransactions, onAccept, showToa
       </div>
       {conflicts.map((g) => (
         <div key={g.id} data-conflict={g.id} style={{ border: "1px solid var(--ochre)", borderRadius: 6, padding: "12px 14px", background: "var(--card)", marginBottom: 14 }}>
-          {g.kind === "rules" ? (
+          {g.kind === "group" ? (
+            <div data-testid="group-rule-conflict">
+              <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 4 }}>{g.name}: the rules for this merchant {g.check.overlaps.length ? "overlap" : "disagree"}</div>
+              <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8, maxWidth: 640 }}>One merchant should have one rule. Pick the rule the whole merchant follows: a rule it fully covers is removed, the others are filed the same way.{g.check.differing.length ? " They differ on: " + g.check.differing.join(", ") + "." : ""}</div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                {g.check.rules.map((c) => <button key={c.id} className="bw-btn ghost small" data-testid="use-group-rule" onClick={() => useGroupRule(g, c.id)}>{"\u201C"}{c.pattern}{"\u201D"} {"\u2192"} {ruleLine(c.filing)}{c.filing.necessity ? " \u00B7 " + c.filing.necessity : ""}{c.filing.frequencyClass ? " \u00B7 " + c.filing.frequencyClass : ""} {"\u00B7"} {c.matched.length} payment{c.matched.length === 1 ? "" : "s"}{c.editedByYou ? " \u00B7 edited by you" : ""}</button>)}
+                <button className="bw-btn small" data-testid="accept-conflict" onClick={() => { onAccept(g.key, g.sig); showToast("Accepted as it is."); }}>Accept as is</button>
+              </div>
+            </div>
+          ) : g.kind === "rules" ? (
             <>
               <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 8 }}>{"\u201C"}{g.a.pattern}{"\u201D"} and {"\u201C"}{g.b.pattern}{"\u201D"} file the same transactions differently</div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
@@ -10283,9 +12872,12 @@ function ConflictsView({ conflicts, setRules, setTransactions, onAccept, showToa
   );
 }
 
-function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, merchantAliases, setMerchantAliases, showToast, onGoToUpload, holdingSnapshots, debtSchedules, deckCount = 0, repeatCount = 0, onOpenDeck, presetSearch, onPresetUsed, conflicts = [], onAcceptConflict, presetMode, onModeUsed }) {
+function ReviewTab({ loanControl, tieSchedules, coverageOf, model, transactions, setTransactions, rules, setRules, accounts, merchantAliases, setMerchantAliases, showToast, onGoToUpload, holdingSnapshots, debtSchedules, deckCount = 0, repeatCount = 0, onOpenDeck, presetSearch, onPresetUsed, conflicts = [], onAcceptConflict, presetMode, onModeUsed, setMerchantLinks, merchantLinks, matchKeys = {}, onOpenAudit }) {
   const [mode, setMode] = useState("byMerchant"); // byMerchant | byTransaction | transfers | investmentsControl | debtControl
   const [showAll, setShowAll] = useState(false);
+  const [showAllMerchants, setShowAllMerchants] = useState(false); // By merchant (bulk): also list merchants that are already filed, so they can be ticked and joined with "Same merchant" (backlog 618)
+  const [showParts, setShowParts] = useState(true);
+  const [showPartsReader, setShowPartsReader] = useState(false);
   const [rememberFor, setRememberFor] = useState({});
   const [selectedIds, setSelectedIds] = useState([]);
   const [sortMode, setSortMode] = useState("amount"); // amount | similar
@@ -10297,7 +12889,6 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
   // values (the resolved display name, already unique per row).
   const [selectedMerchantKeys, setSelectedMerchantKeys] = useState(new Set());
   const [groupNameInput, setGroupNameInput] = useState("");
-  const [groupTypeInput, setGroupTypeInput] = useState("category");
   // Set only when applying would move a merchant out of a DIFFERENT existing group -
   // holds { conflicts, apply } so the inline confirm step can re-run the exact same
   // apply the person already configured, once they've explicitly confirmed the move.
@@ -10316,7 +12907,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
   // (by-merchant and by-transaction) read from this same map by recomputing a
   // transaction's own group key, rather than each mode computing its own reading that
   // could silently disagree with the other's.
-  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases), [transactions, merchantAliases]);
+  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases, accounts), [transactions, merchantAliases, accounts]);
 
   /* ---- Transfer substantiation: Self and Debt-Payment transfers should have a
      real other side somewhere in the data. External transfers are excluded entirely —
@@ -10394,7 +12985,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
      which arrive with the raw, unaliased text — keep matching correctly. ---- */
   const merchantGroups = useMemo(() => {
     const map = {};
-    uncategorized.forEach((t) => {
+    (showAllMerchants ? transactions.filter((t) => t.description || t.merchant) : uncategorized).forEach((t) => {
       const raw = t.merchant || normalizeMerchant(t.description) || t.description;
       const resolved = resolveMerchant(raw, merchantAliases);
       if (!map[resolved]) map[resolved] = { key: resolved, sample: t.description, count: 0, total: 0, txnIds: [], rawKeys: new Set() };
@@ -10404,7 +12995,13 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
       map[resolved].rawKeys.add(raw);
     });
     return Object.values(map).sort((a, b) => b.count - a.count || b.total - a.total);
-  }, [uncategorized, merchantAliases]);
+  }, [uncategorized, merchantAliases, showAllMerchants, transactions]);
+  const showAllMerchantsToggle = (
+    <div className="bw-checkbox-row" style={{ marginTop: 0, marginBottom: 10 }}>
+      <input type="checkbox" checked={showAllMerchants} onChange={(e) => { setShowAllMerchants(e.target.checked); setSelectedMerchantKeys(new Set()); }} id="showAllMerchants" data-testid="show-all-merchants" />
+      <label htmlFor="showAllMerchants">Show all merchants (not just ones still to be filed)</label>
+    </div>
+  );
 
   // Powers the "✨ looks like N others" chip on By-merchant rows - the same
   // algorithmic clustering already proven in the Merchant Groups panel, just
@@ -10426,7 +13023,8 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
     const finalSub = subCategoryOptionsFor(category).length > 0 ? patch.subCategory : null;
     const finalFreqClass = patch.frequencyClass || null;
     const finalFreq = isFrequencyEligible(finalFreqClass) ? (patch.frequency || "Monthly") : null;
-    const finalControl = category === "Expense" && finalFreqClass !== "One-Time" ? (patch.control || null) : null;
+    const finalNecessity = category === "Expense" ? patch.necessity || null : null;
+    const finalControl = controlOf(category, finalFreqClass, finalNecessity, patch.control);
     const finalPurpose = patch.purpose || "Personal";
     const finalLinkedAccountId = linkableAccountTypesFor(category, finalSub).length > 0 ? (patch.linkedAccountId || null) : null;
     const rawKeys = [...group.rawKeys];
@@ -10442,8 +13040,8 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
           const ruleId = idx !== -1 ? next[idx].id : uid("rule");
           ruleIdByRaw[raw] = ruleId;
           const rule = {
-            id: ruleId, pattern, category, subCategory: finalSub,
-            frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose, linkedAccountId: finalLinkedAccountId,
+            id: ruleId, pattern, ...matchFieldsFor(next, idx !== -1 ? next[idx] : null, pattern, transactions.filter((t) => (t.merchant || normalizeMerchant(t.description) || t.description) === raw)), category, subCategory: finalSub ?? keptTag(category, idx !== -1 ? next[idx] : null),
+            frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose, linkedAccountId: finalLinkedAccountId,
             source: "learned", priority: pattern.length + 1000, // matches the boost user-typed Rules-tab entries get - a person's own tagging must always outrank a system/library rule of equal or greater pattern length
           };
           if (idx !== -1) next[idx] = rule; else next.push(rule);
@@ -10456,9 +13054,9 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
       if (!group.txnIds.includes(t.id)) return t;
       const raw = t.merchant || normalizeMerchant(t.description) || t.description;
       return {
-        ...t, category, subCategory: finalSub, frequency: finalFreq, purpose: finalPurpose,
+        ...t, category, subCategory: finalSub ?? keptTag(category, t), frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : category !== "Expense" ? { necessity: null } : {}), purpose: finalPurpose, // the row carries what the rule carries, as the other tagging paths write it (backlog 621)
         linkedAccountId: finalLinkedAccountId,
-        matchedRuleId: remember ? (ruleIdByRaw[raw] || null) : null, handEdited: !remember,
+        matchedRuleId: remember ? (ruleIdByRaw[raw] || null) : null, handEdited: true,
       };
     }));
     const variantNote = rawKeys.length > 1 ? ` (${rawKeys.length} merchant variants)` : "";
@@ -10524,14 +13122,21 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
   useEffect(() => { if (presetSearch) { setMode("byTransaction"); setShowAll(true); setReviewSearch(presetSearch); if (onPresetUsed) onPresetUsed(); } }, [presetSearch]); // eslint-disable-line react-hooks/exhaustive-deps
   const [reviewAccountFilter, setReviewAccountFilter] = useState("all"); // all | account id
   const [reviewCategoryFilter, setReviewCategoryFilter] = useState("all"); // all | Income | Expense | Investment | Transfer | uncategorized
+  const [reviewKeyFilter, setReviewKeyFilter] = useState("all"); // all | any | one of KEY_REASONS: rows with no AI-read key and why (backlog 624, step 3)
+  const keyReasonCounts = useMemo(() => {
+    const c = {}; let any = 0;
+    transactions.forEach((t) => { if (t.keyReason) { any++; c[t.keyReason] = (c[t.keyReason] || 0) + 1; } });
+    return { any, c };
+  }, [transactions]);
 
   const list = useMemo(() => {
-    let base = showAll ? transactions : needsReview;
+    let base = showAll || reviewKeyFilter !== "all" ? transactions : needsReview;
     if (reviewPeriod !== "all") base = base.filter((t) => t.date.slice(0, 7) === reviewPeriod);
     if (reviewAccountFilter !== "all") base = base.filter((t) => t.accountId === reviewAccountFilter);
     if (reviewCategoryFilter !== "all") {
       base = reviewCategoryFilter === "uncategorized" ? base.filter((t) => !isFullyCategorized(t, groupMap)) : base.filter((t) => t.category === reviewCategoryFilter);
     }
+    if (reviewKeyFilter !== "all") base = base.filter((t) => (reviewKeyFilter === "any" ? !!t.keyReason : t.keyReason === reviewKeyFilter));
     if (reviewSearch.trim()) {
       const needle = reviewSearch.trim().toLowerCase();
       base = base.filter((t) => transactionSearchText(t, accounts, merchantAliases).includes(needle));
@@ -10553,7 +13158,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
       return [{ key: null, txns: [...base].sort((a, b) => nameOf(a).localeCompare(nameOf(b)) || b.amount - a.amount) }];
     }
     if (sortMode === "subCategory1") {
-      return [{ key: null, txns: [...base].sort((a, b) => (a.subCategory || "").localeCompare(b.subCategory || "") || b.amount - a.amount) }];
+      return [{ key: null, txns: [...base].sort((a, b) => ((a.category === "Expense" ? effectiveNecessityOf(a) : a.subCategory) || "").localeCompare((b.category === "Expense" ? effectiveNecessityOf(b) : b.subCategory) || "") || b.amount - a.amount) }];
     }
     if (sortMode === "subCategory2") {
       return [{ key: null, txns: [...base].sort((a, b) => merchantSubcategory(a, merchantAliases).localeCompare(merchantSubcategory(b, merchantAliases)) || b.amount - a.amount) }];
@@ -10574,7 +13179,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
     }));
     groups.sort((a, b) => a.key.localeCompare(b.key) || b.txns.length - a.txns.length);
     return groups;
-  }, [transactions, needsReview, showAll, sortMode, reviewPeriod, reviewAccountFilter, reviewCategoryFilter, reviewSearch, accounts, merchantAliases]);
+  }, [transactions, needsReview, showAll, sortMode, reviewPeriod, reviewAccountFilter, reviewCategoryFilter, reviewKeyFilter, reviewSearch, accounts, merchantAliases]);
 
   const flatCount = list.reduce((s, g) => s + g.txns.length, 0);
 
@@ -10587,30 +13192,32 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
     const finalSub = subCategoryOptionsFor(category).length > 0 ? patch.subCategory : null;
     const finalFreqClass = patch.frequencyClass || null;
     const finalFreq = isFrequencyEligible(finalFreqClass) ? (patch.frequency || "Monthly") : null;
-    const finalControl = category === "Expense" && finalFreqClass !== "One-Time" ? (patch.control || null) : null;
+    const finalNecessity = category === "Expense" ? patch.necessity || txn.necessity || null : null;
+    const finalControl = controlOf(category, finalFreqClass, finalNecessity, patch.control);
     const finalPurpose = patch.purpose || "Personal";
     const finalLinkedAccountId = linkableAccountTypesFor(category, finalSub).length > 0 ? (patch.linkedAccountId || null) : null;
     const shouldRemember = rememberFor[txn.id] !== false;
     let ruleId = null; // stays null => this transaction is treated as a manual, protected override
-    let pattern = null;
+    let pattern = null, patternMode = null; // patternMode: the mode of the rule made now, when the book is on the Match model (V5.3b.3); the cascade below reads rows the same way
 
     if (shouldRemember && category) {
-      pattern = (txn.aiKey || normalizeMerchant(txn.description)).toLowerCase();
+      pattern = (keyOfRow(txn) || normalizeMerchant(txn.description)).toLowerCase();
       if (pattern) {
         const existing = rules.find((r) => r.pattern.toLowerCase() === pattern);
+        patternMode = matchFieldsFor(rules, existing, pattern, [txn]).matchMode || null;
         if (existing) {
           ruleId = existing.id;
-          if (existing.category !== category || existing.subCategory !== finalSub
+          if (existing.category !== category || existing.subCategory !== (finalSub ?? keptTag(category, existing))
               || existing.frequencyClass !== finalFreqClass || existing.frequency !== finalFreq || existing.control !== finalControl
-              || existing.purpose !== finalPurpose || existing.linkedAccountId !== finalLinkedAccountId) {
+              || (finalNecessity && existing.necessity !== finalNecessity) || existing.purpose !== finalPurpose || existing.linkedAccountId !== finalLinkedAccountId) {
             setRules((prev) => prev.map((r) => (r.id === ruleId
-              ? { ...r, category, subCategory: finalSub, frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose, linkedAccountId: finalLinkedAccountId } : r)));
+              ? { ...r, ...matchFieldsFor(prev, r, pattern, [txn]), category, subCategory: finalSub ?? keptTag(category, r), frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose, linkedAccountId: finalLinkedAccountId } : r)));
           }
         } else {
           ruleId = uid("rule");
           setRules((prev) => [
             ...prev,
-            { id: ruleId, pattern, category, subCategory: finalSub, frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose, linkedAccountId: finalLinkedAccountId, source: "learned", priority: pattern.length + 1000 }, // matches the boost user-typed Rules-tab entries get
+            { id: ruleId, pattern, ...matchFieldsFor(prev, null, pattern, [txn]), category, subCategory: finalSub, frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose, linkedAccountId: finalLinkedAccountId, source: "learned", priority: pattern.length + 1000 }, // matches the boost user-typed Rules-tab entries get
           ]);
         }
       }
@@ -10622,16 +13229,16 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
     // down the rest by hand.
     let cascadedCount = 0;
     setTransactions((prev) => prev.map((t) => {
-      if (t.id === txn.id) return { ...t, category, subCategory: finalSub, frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose, linkedAccountId: finalLinkedAccountId, matchedRuleId: ruleId, handEdited: !ruleId };
+      if (t.id === txn.id) return { ...t, category, subCategory: finalSub ?? keptTag(category, t), frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose, linkedAccountId: finalLinkedAccountId, matchedRuleId: ruleId, handEdited: true };
       // Bug #48's fix, extended here: this cascade is a SEPARATE match path from
       // matchRule() (already fixed) - it applies instantly, in memory, to whatever is
       // currently loaded, bypassing that fix entirely. `pattern` comes from
       // normalizeMerchant(), which can legitimately reduce to a single short word
       // (e.g. a transaction whose whole usable description is just "VI"), so this
       // needed the same word-boundary protection, not just matchRule() itself.
-      if (pattern && !t.category && normalizedPatternMatches(normalizeForMatch(t.description), normalizeForMatch(pattern))) {
+      if (pattern && !t.category && (patternMode ? matchHits({ text: pattern, mode: patternMode }, lineOf(t)) : normalizedPatternMatches(normalizeForMatch(t.description), normalizeForMatch(pattern)))) {
         cascadedCount += 1;
-        return { ...t, category, subCategory: finalSub, frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose, linkedAccountId: finalLinkedAccountId, matchedRuleId: ruleId };
+        return { ...t, category, subCategory: finalSub ?? keptTag(category, t), frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose, linkedAccountId: finalLinkedAccountId, matchedRuleId: ruleId };
       }
       return t;
     }));
@@ -10645,11 +13252,12 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
   }
 
   /* ---- multi-select bulk tagging: pick an arbitrary set of rows and tag them all at once ---- */
-  function commitBulkSelection(category, subCategory, frequencyClass, control, frequency, purpose, linkedAccountId, remember) {
+  function commitBulkSelection(category, subCategory, frequencyClass, necessity, frequency, purpose, linkedAccountId, remember) {
     if (!category || selectedIds.length === 0) return;
     const finalSub = subCategoryOptionsFor(category).length > 0 ? subCategory : null;
     const finalFreqClass = frequencyClass || null;
-    const finalControl = category === "Expense" && finalFreqClass !== "One-Time" ? (control || null) : null;
+    const finalNecessity = category === "Expense" ? necessity || null : null;
+    const finalControl = controlOf(category, finalFreqClass, finalNecessity, null);
     const finalFreq = isFrequencyEligible(finalFreqClass) ? (frequency || "Monthly") : null;
     const finalPurpose = purpose || "Personal";
     const finalLinkedAccountId = linkableAccountTypesFor(category, finalSub).length > 0 ? (linkedAccountId || null) : null;
@@ -10667,8 +13275,8 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
           const ruleId = idx !== -1 ? next[idx].id : uid("rule");
           ruleIdByRaw[raw] = ruleId;
           const rule = {
-            id: ruleId, pattern, category, subCategory: finalSub,
-            frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose, linkedAccountId: finalLinkedAccountId,
+            id: ruleId, pattern, ...matchFieldsFor(next, idx !== -1 ? next[idx] : null, pattern, transactions.filter((t) => (t.merchant || normalizeMerchant(t.description) || t.description) === raw)), category, subCategory: finalSub ?? keptTag(category, idx !== -1 ? next[idx] : null),
+            frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose, linkedAccountId: finalLinkedAccountId,
             source: "learned", priority: pattern.length + 1000, // matches the boost user-typed Rules-tab entries get
           };
           if (idx !== -1) next[idx] = rule; else next.push(rule);
@@ -10681,9 +13289,9 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
       if (!selectedIds.includes(t.id)) return t;
       const raw = t.merchant || normalizeMerchant(t.description) || t.description;
       return {
-        ...t, category, subCategory: finalSub, frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, purpose: finalPurpose,
+        ...t, category, subCategory: finalSub ?? keptTag(category, t), frequencyClass: finalFreqClass, frequency: finalFreq, control: finalControl, ...(finalNecessity ? { necessity: finalNecessity } : {}), purpose: finalPurpose,
         linkedAccountId: finalLinkedAccountId,
-        matchedRuleId: remember ? (ruleIdByRaw[raw] || null) : null, handEdited: !remember,
+        matchedRuleId: remember ? (ruleIdByRaw[raw] || null) : null, handEdited: true,
       };
     }));
 
@@ -10737,7 +13345,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
         </div>
       )}
       {mode === "conflicts" ? (
-        <ConflictsView conflicts={conflicts} setRules={setRules} setTransactions={setTransactions} onAccept={onAcceptConflict} showToast={showToast} />
+        <ConflictsView conflicts={conflicts} rules={rules} transactions={transactions} setRules={setRules} setTransactions={setTransactions} onAccept={onAcceptConflict} showToast={showToast} />
       ) : mode === "transfers" ? (
         <TransfersControlView
           transactions={transactions}
@@ -10749,16 +13357,20 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
       ) : mode === "investmentsControl" ? (
         <InvestmentsControlView transactions={transactions} accounts={accounts} holdingSnapshots={holdingSnapshots} />
       ) : mode === "debtControl" ? (
-        <DebtControlView transactions={transactions} accounts={accounts} debtSchedules={debtSchedules} />
+        <DebtControlView transactions={transactions} accounts={accounts} debtSchedules={debtSchedules} loanControl={loanControl}
+          setTransactions={setTransactions} tieSchedules={tieSchedules} coverageOf={coverageOf} model={model} onOpenAudit={onOpenAudit} showToast={showToast} />
       ) : mode === "byMerchant" ? (
         merchantGroups.length === 0 ? (
           <div className="bw-empty">
+            {transactions.length > 0 && <div style={{ textAlign: "left", marginBottom: 12 }}>{showAllMerchantsToggle}</div>}
             {transactions.length === 0 ? "No transactions imported yet — head to Upload." : deckCount > 0 ? deckCount + " merchant" + (deckCount === 1 ? " has" : "s have") + " transactions that still need an answer." : "Nothing left to review. Every merchant is categorized."}
             {deckCount === 0 && repeatCount > 0 && onOpenDeck && <div style={{ marginTop: 12 }}><button className="bw-btn" data-testid="repeat-check" onClick={onOpenDeck}>{repeatCount} large payment{repeatCount === 1 ? "" : "s"} might repeat {"\u2014"} check {repeatCount === 1 ? "it" : "them"}</button></div>}
             {deckCount > 0 && onOpenDeck && <div style={{ marginTop: 12 }}><button className="bw-btn" onClick={onOpenDeck}>Answer the {deckCount} that need you — one card per merchant</button></div>}
           </div>
         ) : (
           <>
+            {showAllMerchantsToggle}
+            {showAllMerchants && <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 10 }} data-testid="all-merchants-note">Showing every merchant, including ones already filed. To join names, tick them and press Same merchant. Tagging here files every transaction of the merchants you tick again.</div>}
             <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 10 }}>
               Sorted by how often each merchant appears — tagging the top few usually covers most of your transactions.
               Check two or more to categorize — and optionally combine — them together.
@@ -10773,20 +13385,26 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
               selectedGroups={merchantGroups.filter((g) => selectedMerchantKeys.has(g.key))}
               merchantAliases={merchantAliases}
               groupNameInput={groupNameInput} setGroupNameInput={setGroupNameInput}
-              groupTypeInput={groupTypeInput} setGroupTypeInput={setGroupTypeInput}
               onApply={(patch, remember, groupName, groupType) =>
                 commitMultipleMerchantGroups(merchantGroups.filter((g) => selectedMerchantKeys.has(g.key)), patch, remember, groupName, groupType, false)
               }
               pendingGroupConflict={pendingGroupConflict}
               onConfirmConflict={() => pendingGroupConflict && pendingGroupConflict.apply()}
               onCancelConflict={() => setPendingGroupConflict(null)}
+              onCombine={setMerchantLinks ? () => {
+                // "Same merchant": the names of the checked rows become one merchant (Level 1; V5.3d, backlog 521). Spending groups are not touched.
+                const names = [...new Set(merchantGroups.filter((g) => selectedMerchantKeys.has(g.key)).flatMap((g) => [...g.rawKeys]))];
+                if (names.length < 2) return;
+                setMerchantLinks((prev) => combineNames(prev, names, names[0]));
+                showToast("Combined " + names.length + " names as one merchant, \u201C" + names[0] + "\u201D. You can undo it under Rules, Same merchant." + groupRuleHint(combineNames(merchantLinks, names, names[0]), names, transactions, rules));
+              } : undefined}
             />
 
             <table className="bw-table">
               <thead>
                 <tr>
                   <th></th><th>Merchant</th><th style={{ textAlign: "right" }}>Count</th><th style={{ textAlign: "right" }}>Total</th>
-                  <th>Category</th><th>Sub</th><th>How often</th><th>Can you cut it?</th><th>Repeats every</th><th>Personal or business</th><th>Tied to account</th><th></th>
+                  <th>Category</th><th>Sub Category 1</th><th>How often</th><th>Repeats every</th><th>Control</th><th>Personal or business</th><th>Tied to account</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -10798,16 +13416,15 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                   const textCluster = merchantSuggestions.find((c) => c.variants.some((v) => v.key === g.key));
                   const libCluster = !textCluster ? librarySuggestions.find((c) => c.variants.some((v) => v.key === g.key)) : null;
                   const suggestion = textCluster
-                    ? { name: textCluster.suggestedName, type: "sameCommitment", variants: textCluster.variants }
+                    ? { name: textCluster.suggestedName, variants: textCluster.variants }
                     : libCluster
-                      ? { name: libCluster.group, type: libCluster.groupType, variants: libCluster.variants }
+                      ? { name: libCluster.group, variants: libCluster.variants }
                       : null;
                   const chip = suggestion && !selectedMerchantKeys.has(g.key) ? (
                     <button type="button" className="bw-suggest-chip" onClick={() => {
                       const clusterKeys = new Set(suggestion.variants.map((v) => v.key));
                       setSelectedMerchantKeys((prev) => new Set([...prev, ...merchantGroups.filter((mg) => clusterKeys.has(mg.key)).map((mg) => mg.key)]));
                       setGroupNameInput(suggestion.name);
-                      setGroupTypeInput(suggestion.type);
                     }}>
                       ✨ looks like {suggestion.variants.length - 1} other{suggestion.variants.length - 1 === 1 ? "" : "s"}
                     </button>
@@ -10842,7 +13459,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
             }}>
               <span style={{ fontSize: 12.5, color: "var(--rust)", display: "flex", alignItems: "center", gap: 7 }}>
                 <AlertCircle size={14} />
-                {needsReview.length} transaction{needsReview.length === 1 ? "" : "s"} {needsReview.length === 1 ? "is" : "are"} missing a category, subcategory, class, control, cadence, purpose, or linked account where relevant.
+                {needsReview.length} transaction{needsReview.length === 1 ? "" : "s"} {needsReview.length === 1 ? "is" : "are"} missing a category, subcategory, class, necessary or lifestyle, cadence, purpose, or linked account where relevant.
               </span>
               <button className="bw-btn small" onClick={() => setShowAll(false)}>Show only these</button>
             </div>
@@ -10851,6 +13468,10 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
             <div className="bw-checkbox-row" style={{ marginTop: 0 }}>
               <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} id="showAll" />
               <label htmlFor="showAll">Show all transactions (not just ones needing review)</label>
+              <input type="checkbox" checked={showParts} onChange={(e) => setShowParts(e.target.checked)} id="showParts" style={{ marginLeft: 16 }} />
+              <label htmlFor="showParts">Show parts</label>
+              <button className="bw-btn ghost small" data-testid="parts-open" style={{ marginLeft: 10 }} onClick={() => setShowPartsReader(true)}>Read parts</button>
+              {showPartsReader && <PartsReader transactions={transactions} loadKey={() => loadState("geminiApiKey", "")} onApply={(answers) => setTransactions((prev) => applyParts(prev, answers))} onClose={() => setShowPartsReader(false)} />}
             </div>
             <input
               type="text" className="bw-select-inline" style={{ minWidth: 200 }}
@@ -10880,6 +13501,14 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                 {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </div>
+            {keyReasonCounts.any > 0 && <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-soft)" }}>Match key:</span>
+              <select data-testid="review-key-filter" className="bw-select-inline" value={reviewKeyFilter} onChange={(e) => setReviewKeyFilter(e.target.value)}>
+                <option value="all">All rows</option>
+                <option value="any">No AI-read name ({keyReasonCounts.any})</option>
+                {KEY_REASONS.filter((r) => keyReasonCounts.c[r]).map((r) => <option key={r} value={r}>{"\u00A0\u00A0"}{r} ({keyReasonCounts.c[r]})</option>)}
+              </select>
+            </div>}
             <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
               <span style={{ fontSize: 11.5, color: "var(--ink-soft)" }}>Sort:</span>
               <select className="bw-select-inline" value={sortMode} onChange={(e) => setSortMode(e.target.value)}>
@@ -10889,7 +13518,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                 <option value="description">Description (A–Z)</option>
                 <option value="account">Account</option>
                 <option value="subCategory1">Sub Category 1</option>
-                <option value="subCategory2">Sub Category 2</option>
+                <option value="subCategory2">Spending group</option>
                 <option value="control">Control</option>
                 <option value="similar">Group similar descriptions</option>
               </select>
@@ -10922,7 +13551,7 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                       />
                     </th>
                     <th>Date</th><th>Account</th><th>Description</th><th style={{ textAlign: "right" }}>Amount</th>
-                    <th>Category</th><th>Sub Category 1</th><th>Group</th><th>How often</th><th>Repeats every</th><th>Can you cut it?</th><th>Amount pattern</th><th>Personal or business</th><th>Tied to account</th><th>Remember</th>
+                    <th>Category</th><th>Sub Category 1</th><th>Spending group</th><th>How often</th><th>Repeats every</th><th>Amount pattern</th><th>Control</th><th>Personal or business</th><th>Tied to account</th><th>Remember</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -10960,7 +13589,21 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                               </div>
                             )}
                             {t.description}
+                            {showParts && (t.partsRead || (t.parts && t.parts.remark) || t.confirmedName) && (
+                              <div data-testid="txn-parts" style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 3, display: "grid", gridTemplateColumns: "auto 1fr", columnGap: 8 }}>
+                                {t.confirmedName && <><span>Company</span><b data-testid="txn-confirmed-name" style={{ fontWeight: 600, color: "var(--ink)" }}>{t.confirmedName}</b></>}
+                                {PART_FIELDS.filter(([k]) => t.parts && t.parts[k]).map(([k, label]) => (<React.Fragment key={k}><span>{label}</span><b style={{ fontWeight: 600, color: "var(--ink)" }}>{t.parts[k]}{(t.partsCut || []).includes(k) ? " (cut short)" : ""}</b></React.Fragment>))}
+                                {(t.partsDropped || []).length > 0 && <span style={{ gridColumn: "1 / -1", color: "var(--rust)" }}>Not found in the text, left out: {t.partsDropped.map((k) => (PART_FIELDS.find((f) => f[0] === k) || [k, k])[1]).join(", ")}</span>}
+                              </div>
+                            )}
+                            {matchKeys[t.matchKeyId] && <div data-testid="txn-match-key" style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 2 }}>Match key: <b style={{ fontWeight: 600, color: "var(--ink)" }}>{matchKeys[t.matchKeyId].text}</b> <span style={{ fontSize: 10 }}>({matchKeys[t.matchKeyId].source}{t.keyReason ? ": " + t.keyReason : ""})</span></div>}
                             {remarkOf(t.description) && <div data-testid="txn-remark" style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 2 }}>Remark: <b>{remarkOf(t.description)}</b></div>}
+                            {onOpenAudit && (
+                              <div style={{ fontSize: 11, marginTop: 2, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                                <button type="button" data-testid="txn-details" style={AUDIT_LINK} onClick={() => onOpenAudit(t.id)}>Details &rsaquo;</button>
+                                {typeof t.emiPeriod === "string" && t.emiPeriod !== "" && <button type="button" data-testid="txn-emi-line" style={AUDIT_LINK} onClick={() => onOpenAudit(t.id)}>Pays for {monthName(t.emiPeriod)} on the schedule &rsaquo;</button>}
+                              </div>
+                            )}
                           </td>
                           <td className={`bw-amt ${t.direction}`}>{t.direction === "credit" ? "+" : "−"}{inr(t.amount)}</td>
                           <td>
@@ -10971,7 +13614,13 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                             </select>
                           </td>
                           <td>
-                            {subCategoryOptionsFor(t.category).length > 0 ? (
+                            {t.category === "Expense" ? (
+                              <select className="bw-select-inline" value={effectiveNecessityOf(t) || ""}
+                                onChange={(e) => commitCategory(t, { category: t.category, subCategory: t.subCategory, frequencyClass: t.frequencyClass, necessity: e.target.value || null, control: t.control, frequency: t.frequency, purpose: t.purpose, linkedAccountId: t.linkedAccountId })}>
+                                <option value="">—</option>
+                                {NECESSITIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                              </select>
+                            ) : subCategoryOptionsFor(t.category).length > 0 ? (
                               <select className="bw-select-inline" value={t.subCategory || ""}
                                 onChange={(e) => commitCategory(t, { category: t.category, subCategory: e.target.value || null, frequencyClass: t.frequencyClass, control: t.control, frequency: t.frequency, purpose: t.purpose })}>
                                 <option value="">—</option>
@@ -10997,18 +13646,8 @@ function ReviewTab({ transactions, setTransactions, rules, setRules, accounts, m
                               </select>
                             ) : <span style={{ color: "var(--line)" }}>—</span>}
                           </td>
-                          <td>
-                            {t.category === "Expense" && t.frequencyClass !== "One-Time" ? (
-                              <select className="bw-select-inline" value={t.control || ""}
-                                onChange={(e) => commitCategory(t, { category: t.category, subCategory: t.subCategory, frequencyClass: t.frequencyClass, control: e.target.value || null, frequency: t.frequency, purpose: t.purpose, linkedAccountId: t.linkedAccountId })}>
-                                <option value="">—</option>
-                                {CONTROLS.map((c) => <option key={c} value={c}>{CONTROL_PLAIN[c] || c}</option>)}
-                              </select>
-                            ) : t.category === "Expense" && t.frequencyClass === "One-Time" ? (
-                              <span style={{ color: "var(--ink-soft)", fontSize: 10.5 }}>Not applicable</span>
-                            ) : <span style={{ color: "var(--line)" }}>—</span>}
-                          </td>
                           <td style={{ fontSize: 11 }}><AmountBehaviorCell t={t} amountBehaviors={amountBehaviors} merchantAliases={merchantAliases} /></td>
+                          <td style={{ fontSize: 11.5 }} data-testid="txn-control" title="Worked out from Necessary or Lifestyle and how often it recurs; not asked">{controlOf(t.category, t.frequencyClass, effectiveNecessityOf(t), t.control) || <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
                           <td>
                             {t.category ? (
                               <select className="bw-select-inline" value={t.purpose || "Personal"}
@@ -11059,7 +13698,7 @@ function BulkActionBar({ count, onApply, onClear, accounts }) {
   const [category, setCategory] = useState("");
   const [subCategory, setSubCategory] = useState("");
   const [frequencyClass, setFrequencyClass] = useState("Recurring");
-  const [control, setControl] = useState("Committed");
+  const [necessity, setNecessity] = useState("");
   const [frequency, setFrequency] = useState("Monthly");
   const [purpose, setPurpose] = useState("Personal");
   const [linkedAccountId, setLinkedAccountId] = useState("");
@@ -11096,9 +13735,10 @@ function BulkActionBar({ count, onApply, onClear, accounts }) {
           {FREQUENCY_CLASSES.map((f) => <option key={f} value={f}>{FREQUENCY_CLASS_PLAIN[f] || f}</option>)}
         </select>
       )}
-      {category === "Expense" && frequencyClass !== "One-Time" && (
-        <select className="bw-select-inline" value={control} onChange={(e) => setControl(e.target.value)}>
-          {CONTROLS.map((c) => <option key={c} value={c}>{CONTROL_PLAIN[c] || c}</option>)}
+      {category === "Expense" && (
+        <select className="bw-select-inline" aria-label="Necessity" value={necessity} onChange={(e) => setNecessity(e.target.value)}>
+          <option value="">Necessary or Lifestyle —</option>
+          {NECESSITIES.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
       )}
       {category && isFrequencyEligible(frequencyClass) && (
@@ -11121,7 +13761,7 @@ function BulkActionBar({ count, onApply, onClear, accounts }) {
         <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
         Remember (create rules)
       </label>
-      <button className="bw-btn small" disabled={!category} onClick={() => onApply(category, subCategory, frequencyClass, control, frequency, purpose, linkedAccountId, remember)}>
+      <button className="bw-btn small" disabled={!category} onClick={() => onApply(category, subCategory, frequencyClass, necessity, frequency, purpose, linkedAccountId, remember)}>
         <Check size={12} /> Apply to {count}
       </button>
       <button className="bw-btn ghost small" onClick={onClear}><X size={12} /> Clear</button>
@@ -11555,11 +14195,11 @@ function ManualLinkPicker({ txn, accountName, candidates, onPick, onCancel }) {
  *  mirroring the prototype exactly; the actual conflict block-and-confirm happens in
  *  commitMultipleMerchantGroups itself (via pendingGroupConflict), not here - this
  *  component only previews what will happen. */
-function MerchantBulkBar({ selectedGroups, merchantAliases, groupNameInput, setGroupNameInput, groupTypeInput, setGroupTypeInput, onApply, pendingGroupConflict, onConfirmConflict, onCancelConflict }) {
+function MerchantBulkBar({ selectedGroups, merchantAliases, groupNameInput, setGroupNameInput, onApply, pendingGroupConflict, onConfirmConflict, onCancelConflict, onCombine }) {
   const [category, setCategory] = useState("Expense");
-  const [subCategory, setSubCategory] = useState("Household");
+  const [subCategory, setSubCategory] = useState("");
   const [frequencyClass, setFrequencyClass] = useState("Recurring");
-  const [control, setControl] = useState("Committed");
+  const [necessity, setNecessity] = useState("");
   const [purpose, setPurpose] = useState("Personal");
   const [remember, setRemember] = useState(true);
   const n = selectedGroups.length;
@@ -11613,11 +14253,12 @@ function MerchantBulkBar({ selectedGroups, merchantAliases, groupNameInput, setG
           {FREQUENCY_CLASSES.map((f) => <option key={f} value={f}>{FREQUENCY_CLASS_PLAIN[f] || f}</option>)}
         </select>
       </div>
-      {category === "Expense" && frequencyClass !== "One-Time" && (
+      {category === "Expense" && (
         <div className="bw-bulk-field">
-          <label>Can you cut it?</label>
-          <select className="bw-select-inline" value={control} onChange={(e) => setControl(e.target.value)}>
-            {CONTROLS.map((c) => <option key={c} value={c}>{CONTROL_PLAIN[c] || c}</option>)}
+          <label>Necessary or Lifestyle?</label>
+          <select className="bw-select-inline" aria-label="Necessity" value={necessity} onChange={(e) => setNecessity(e.target.value)}>
+            <option value="">—</option>
+            {NECESSITIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
       )}
@@ -11640,12 +14281,6 @@ function MerchantBulkBar({ selectedGroups, merchantAliases, groupNameInput, setG
           <div className="bw-name-check conflict">{conflicts.map((c) => c.canonical).join(", ")} already {conflicts.length > 1 ? "contain" : "contains"} one of these merchants — applying will ask before moving it.</div>
         )}
       </div>
-      {trimmedName && n >= 2 && (
-        <div className="bw-bulk-field">
-          <label>Group type</label>
-          <MerchantGroupTypeSelectorCompact value={groupTypeInput} onChange={setGroupTypeInput} />
-        </div>
-      )}
       </>
       ) : (
         <div style={{ fontSize: 11, color: "var(--ink-soft)", maxWidth: 220, paddingTop: 4 }}>
@@ -11655,8 +14290,13 @@ function MerchantBulkBar({ selectedGroups, merchantAliases, groupNameInput, setG
       <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: "var(--ink-soft)", paddingTop: 4 }}>
         <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember (create rules)
       </label>
-      <button className="bw-btn" style={{ marginLeft: "auto" }} disabled={n < 2}
-        onClick={() => onApply({ category, subCategory, frequencyClass, control, purpose }, remember, groupingEligible ? groupNameInput : "", groupTypeInput)}>
+      {onCombine && (
+        <button className="bw-btn ghost" style={{ marginLeft: "auto" }} data-testid="bulk-combine" disabled={allRawKeys.length < 2} title="These names are one merchant or person" onClick={onCombine}>
+          Same merchant
+        </button>
+      )}
+      <button className="bw-btn" style={onCombine ? undefined : { marginLeft: "auto" }} disabled={n < 2}
+        onClick={() => onApply({ category, subCategory, frequencyClass, necessity, purpose }, remember, groupingEligible ? groupNameInput : "", "category")}>
         Apply to {n}
       </button>
     </div>
@@ -11667,7 +14307,7 @@ function MerchantRow({ group, onCommit, accounts, checked, onToggle, suggestChip
   const [category, setCategory] = useState(librarySuggestion ? librarySuggestion.category : "");
   const [subCategory, setSubCategory] = useState(librarySuggestion ? librarySuggestion.sub : "");
   const [frequencyClass, setFrequencyClass] = useState("Recurring");
-  const [control, setControl] = useState("Committed");
+  const [necessity, setNecessity] = useState("");
   const [frequency, setFrequency] = useState("Monthly");
   const [purpose, setPurpose] = useState("Personal");
   const [linkedAccountId, setLinkedAccountId] = useState("");
@@ -11720,7 +14360,12 @@ function MerchantRow({ group, onCommit, accounts, checked, onToggle, suggestChip
         {isSuggestedCategory && <span className="bw-suggested-badge">suggested</span>}
       </td>
       <td>
-        {subCategoryOptionsFor(category).length > 0 ? (
+        {category === "Expense" ? (
+          <select className="bw-select-inline" aria-label="Necessity" value={necessity} onChange={(e) => setNecessity(e.target.value)}>
+            <option value="">—</option>
+            {NECESSITIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        ) : subCategoryOptionsFor(category).length > 0 ? (
           <select className={`bw-select-inline${isSuggestedCategory ? " suggested" : ""}`} value={subCategory} onChange={(e) => setSubCategory(e.target.value)}>
             {subCategoryOptionsFor(category).map((s) => <option key={s}>{s}</option>)}
           </select>
@@ -11734,21 +14379,13 @@ function MerchantRow({ group, onCommit, accounts, checked, onToggle, suggestChip
         ) : <span style={{ color: "var(--line)" }}>—</span>}
       </td>
       <td>
-        {category === "Expense" && frequencyClass !== "One-Time" ? (
-          <select className="bw-select-inline" value={control} onChange={(e) => setControl(e.target.value)}>
-            {CONTROLS.map((c) => <option key={c} value={c}>{CONTROL_PLAIN[c] || c}</option>)}
-          </select>
-        ) : category === "Expense" ? (
-          <span style={{ color: "var(--ink-soft)", fontSize: 10.5 }}>Not applicable</span>
-        ) : <span style={{ color: "var(--line)" }}>—</span>}
-      </td>
-      <td>
         {category && isFrequencyEligible(frequencyClass) ? (
           <select className="bw-select-inline" value={frequency} onChange={(e) => setFrequency(e.target.value)}>
             {FREQUENCIES.map((f) => <option key={f}>{f}</option>)}
           </select>
         ) : <span style={{ color: "var(--line)" }}>—</span>}
       </td>
+      <td style={{ fontSize: 11.5 }} data-testid="merchant-control" title="Worked out from Necessary or Lifestyle and how often it recurs; not asked">{controlOf(category, frequencyClass, necessity, undefined) || <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
       <td>
         <select className="bw-select-inline" value={purpose} onChange={(e) => setPurpose(e.target.value)}>
           {PURPOSES.map((p) => <option key={p}>{p}</option>)}
@@ -11765,9 +14402,9 @@ function MerchantRow({ group, onCommit, accounts, checked, onToggle, suggestChip
       <td>
         <button className="bw-btn small" disabled={!category}
           onClick={() => onCommit(
-            group, { category, subCategory, frequencyClass, control, frequency, purpose, linkedAccountId }, remember,
+            group, { category, subCategory, frequencyClass, necessity, frequency, purpose, linkedAccountId }, remember,
             applyGroup && librarySuggestion ? librarySuggestion.group : "",
-            librarySuggestion ? librarySuggestion.groupType : "category",
+            "category",
           )}>
           <Check size={12} /> Apply
         </button>
@@ -11791,13 +14428,15 @@ function MerchantRow({ group, onCommit, accounts, checked, onToggle, suggestChip
  *   - Merchant groups: MerchantGroupsPanel, for combining near-duplicate merchant
  *     strings under one display name (this only affects display - categorization
  *     rules still match the original text). */
-function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAliases, setMerchantAliases, accounts, showToast }) {
-  const [subTab, setSubTab] = useState("rules"); // rules | merchants
+function RulesTab({ rules, setRules, transactions, setTransactions, onReapplyRules, merchantAliases, setMerchantAliases, accounts, showToast, merchantLinks, setMerchantLinks, suggestionCount = 0, onOpenDeck }) {
+  const [subTab, setSubTab] = useState("rules"); // rules | merchants | same
   const [pattern, setPattern] = useState("");
+  const onMatchModel = bookUsesMatchModel(rules); // the book reads rules by the Match model: the form offers Equals / Contains (backlog 619)
+  const [newRuleMode, setNewRuleMode] = useState("equals"); // equals is the default everywhere (decided 25 Nov); contains is chosen here
   const [category, setCategory] = useState("Expense");
-  const [subCategory, setSubCategory] = useState("Household");
+  const [subCategory, setSubCategory] = useState("");
   const [frequencyClass, setFrequencyClass] = useState("Recurring");
-  const [control, setControl] = useState("Committed");
+  const [necessity, setNecessity] = useState("");
   const [frequency, setFrequency] = useState("Monthly");
   const [purpose, setPurpose] = useState("Personal");
   const [linkedAccountId, setLinkedAccountId] = useState("");
@@ -11820,9 +14459,10 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
     setRules((prev) => [
       ...prev.filter((r) => r.pattern.toLowerCase() !== p),
       {
-        id: uid("rule"), pattern: p, category,
+        id: uid("rule"), pattern: p, ...matchFieldsFor(prev, null, p, [], true, onMatchModel ? newRuleMode : null), category,
         subCategory: finalSub,
-        frequencyClass, frequency: finalFreq, control: category === "Expense" && frequencyClass !== "One-Time" ? control : null,
+        frequencyClass, frequency: finalFreq, control: controlOf(category, frequencyClass, category === "Expense" ? necessity || null : null, null),
+        ...(category === "Expense" && necessity ? { necessity } : {}),
         purpose: purpose || "Personal",
         linkedAccountId: finalLinkedAccountId,
         source: "user", priority: p.length + 1000, // user rules win ties
@@ -11834,9 +14474,10 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
 
   function removeRule(id) {
     setRules((prev) => prev.filter((r) => r.id !== id));
+    setTransactions((prev) => forgetRuleLinks(prev, [id], pickRuleFrom(rules.filter((r) => r.id !== id)))); // rows it labelled stop naming it (backlog 431)
   }
 
-  const eligibleCount = transactions.filter((t) => t.matchedRuleId || !t.category).length;
+  const eligibleCount = transactions.filter((t) => !t.handEdited && (t.matchedRuleId || !t.category)).length;
   const manualCount = transactions.length - eligibleCount;
 
   function confirmReapply() {
@@ -11844,7 +14485,8 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
     onReapplyRules();
   }
 
-  const sorted = [...rules].sort((a, b) => b.priority - a.priority);
+  // Newest saved first; rules saved before dates were kept stay at the end, in their old order.
+  const sorted = [...rules].sort((a, b) => String(b.updatedAt || b.createdAt || "").localeCompare(String(a.updatedAt || a.createdAt || "")) || b.priority - a.priority);
 
   // How many transactions each rule matches; a rule that matches none is "dead" and is offered for repair below the table (backlog #123).
   const ruleDeps = { norm: normalizeForMatch, test: ruleTest, merchantKey: normalizeMerchant };
@@ -11858,15 +14500,10 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
     let fixed = 0; const unfixable = [];
     const plan = list.map((rule) => ({ rule, res: repairDeadRule(rule, transactions, rules, ruleDeps) }));
     plan.forEach(({ rule, res }) => { if (res.ok) fixed++; else unfixable.push(rule.pattern); });
-    setRules((prev) => {
-      let next = [...prev];
-      plan.forEach(({ rule, res }) => {
-        if (!res.ok) return;
-        const taken = next.some((x) => x.id !== rule.id && x.pattern.toLowerCase() === res.pattern);
-        next = taken ? next.filter((x) => x.id !== rule.id) : next.map((x) => (x.id === rule.id ? { ...x, pattern: res.pattern, priority: res.pattern.length + 1000 } : x));
-      });
-      return next;
-    });
+    const merged = mergeRepairedRules(rules, plan, (pattern) => pattern.length + 1000);
+    setRules(merged.rules);
+    // a rule dropped because another already had its pattern: the rows it labelled follow that rule (backlog 431)
+    if (merged.dropped.size) setTransactions((prev) => forgetRuleLinks(prev, new Set(merged.dropped.keys()), (t) => merged.dropped.get(t.matchedRuleId) || pickRuleFrom(merged.rules)(t)));
     showToast(fixed ? "Repaired " + fixed + " rule" + (fixed === 1 ? "" : "s") + "." + (unfixable.length ? " " + unfixable.length + " could not be rebuilt." : "") : (list.length === 1 && plan[0] ? plan[0].res.reason : "None of these could be rebuilt. Edit or delete them."));
   }
 
@@ -11877,11 +14514,17 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
           <FileText size={13} /> Categorization rules
         </button>
         <button className={`bw-tab ${subTab === "merchants" ? "active" : ""}`} onClick={() => setSubTab("merchants")}>
-          <Merge size={13} /> Merchant groups{merchantAliases.length > 0 ? <span className="badge">{merchantAliases.length}</span> : null}
+          <Merge size={13} /> Spending groups{merchantAliases.length > 0 ? <span className="badge">{merchantAliases.length}</span> : null}
+        </button>
+        <button className={`bw-tab ${subTab === "same" ? "active" : ""}`} data-testid="tab-same-merchant" onClick={() => setSubTab("same")}>
+          <Merge size={13} /> Same merchant{(merchantLinks && merchantLinks.groups.length + suggestionCount) > 0 ? <span className="badge">{merchantLinks.groups.length + suggestionCount}</span> : null}
         </button>
       </div>
 
-      {subTab === "merchants" ? (
+      {subTab === "same" ? (
+        <SameMerchantPanel transactions={transactions} merchantLinks={merchantLinks} setMerchantLinks={setMerchantLinks} setTransactions={setTransactions} setRules={setRules}
+          suggestionCount={suggestionCount} onOpenDeck={onOpenDeck} showToast={showToast} fmtDate={fmtDay} fmtMoney={fmtRupees} />
+      ) : subTab === "merchants" ? (
         <MerchantGroupsPanel transactions={transactions} merchantAliases={merchantAliases} setMerchantAliases={setMerchantAliases} showToast={showToast} rules={rules} setRules={setRules} />
       ) : (
       <>
@@ -11938,7 +14581,7 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <button className="bw-btn small" style={{ background: "var(--rust)", borderColor: "var(--rust)" }}
-                onClick={() => { setRules(seedRules()); setConfirmingRulesReset(false); }}>
+                onClick={() => { const fresh = seedRules(); setRules(fresh); setTransactions((prev) => forgetRuleLinks(prev, new Set(rules.map((r) => r.id)), pickRuleFrom(fresh))); setConfirmingRulesReset(false); }}>
                 <Check size={12} /> Yes, reset rules
               </button>
               <button className="bw-btn ghost small" onClick={() => setConfirmingRulesReset(false)}><X size={12} /> Cancel</button>
@@ -11949,9 +14592,16 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
 
       <div className="bw-grid2" style={{ alignItems: "end" }}>
         <div className="bw-field">
-          <label>Merchant keyword contains</label>
+          <label>{onMatchModel ? "Merchant keyword" : "Merchant keyword contains"}</label>
           <input type="text" value={pattern} onChange={(e) => setPattern(e.target.value)} placeholder="e.g. swiggy" />
         </div>
+        {onMatchModel && <div className="bw-field">
+          <label>How it matches</label>
+          <select data-testid="new-rule-mode" value={newRuleMode} onChange={(e) => setNewRuleMode(e.target.value)} aria-label="How the keyword matches">
+            <option value="equals">Equals: the merchant name is exactly this</option>
+            <option value="contains">Contains: these words are inside the merchant name</option>
+          </select>
+        </div>}
         <div className="bw-field">
           <label>Category</label>
           <select value={category} onChange={(e) => handleCategoryChange(e.target.value)}>
@@ -11975,11 +14625,12 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
           </select>
         </div>
       )}
-      {category === "Expense" && frequencyClass !== "One-Time" && (
+      {category === "Expense" && (
         <div className="bw-field">
-          <label>Can you cut it?</label>
-          <select value={control} onChange={(e) => setControl(e.target.value)}>
-            {CONTROLS.map((c) => <option key={c} value={c}>{CONTROL_PLAIN[c] || c}</option>)}
+          <label>Necessary or Lifestyle?</label>
+          <select aria-label="Necessity" value={necessity} onChange={(e) => setNecessity(e.target.value)}>
+            <option value="">—</option>
+            {NECESSITIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
       )}
@@ -12013,27 +14664,28 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
       <div className="bw-section-label">All rules ({sorted.length})</div>
       <table className="bw-table">
         <thead>
-          <tr><th>Pattern</th><th>Maps to</th><th>Transactions</th><th>Source</th><th></th></tr>
+          <tr><th>Pattern</th><th>Category</th><th>Sub Category 1</th><th>Spending group</th><th>How often</th><th>Repeats every</th><th>Control</th><th>Personal or business</th><th>Transactions</th><th>Source</th><th>Saved</th><th></th></tr>
         </thead>
         <tbody>
           {liveRules.map((r) => editingId === r.id ? (
-            <tr key={r.id}><td colSpan={5}><RuleEditor rule={r} onSave={saveRuleEdit} onCancel={() => setEditingId(null)} /></td></tr>
+            <tr key={r.id}><td colSpan={12}><RuleEditor rule={r} rules={rules} transactions={transactions} onSave={saveRuleEdit} onCancel={() => setEditingId(null)} /></td></tr>
           ) : (
             <tr key={r.id}>
-              <td style={{ fontFamily: "'IBM Plex Mono', monospace" }}>{r.scope === "remark" ? <><span style={{ color: "var(--ink-soft)", fontFamily: "inherit" }}>Remark: </span>{r.pattern}</> : r.pattern}</td>
+              <td style={{ fontFamily: "'IBM Plex Mono', monospace" }}>{r.scope === "remark" ? <><span style={{ color: "var(--ink-soft)", fontFamily: "inherit" }}>Remark: </span>{r.pattern}</> : r.pattern}{r.matchRemark && <><br /><span style={{ color: "var(--ink-soft)", fontFamily: "inherit" }}>Remark: </span>{r.matchRemark}</>}{r.matchMode && <span data-testid="rule-mode" style={{ color: "var(--ink-soft)", fontFamily: "inherit", fontSize: 10.5, marginLeft: 6 }}>{r.matchMode}</span>}</td>
               <td>
-                <span className="bw-pill" style={{ background: PALETTE[pillClass(r.category, r.subCategory, r.frequencyClass)] || "#9C8F78" }}>
-                  {r.category}{r.subCategory ? ` / ${r.subCategory}` : ""}{r.frequencyClass ? ` / ${r.frequencyClass}` : ""}{r.control ? ` / ${r.control}` : ""}{r.frequency ? ` / ${r.frequency}` : ""}
+                <span className="bw-pill" style={{ background: PALETTE[pillClass(r.category, r.subCategory, r.frequencyClass, r.necessity)] || "#9C8F78" }} data-testid="rule-category">
+                  {r.category}{r.category !== "Expense" && r.subCategory ? ` / ${r.subCategory}` : ""}
                 </span>
-                {r.group && <span style={{ fontSize: 10.5, color: "var(--ink-soft)", marginLeft: 6 }}>group: {r.group}</span>}
-                {r.purpose === "Business" && (
-                  <span style={{ fontSize: 9.5, color: "var(--ochre)", border: "1px solid var(--ochre)", borderRadius: 20, padding: "1px 6px", marginLeft: 5 }}>
-                    Business
-                  </span>
-                )}
               </td>
+              <td style={{ fontSize: 12.5 }} data-testid="rule-necessity">{(r.category === "Expense" ? r.necessity : r.subCategory) || <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
+              <td style={{ fontSize: 12.5 }} data-testid="rule-group">{r.group || <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
+              <td style={{ fontSize: 12.5 }} data-testid="rule-how-often">{r.frequencyClass ? (FREQUENCY_CLASS_PLAIN[r.frequencyClass] || r.frequencyClass) : <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
+              <td style={{ fontSize: 12.5 }} data-testid="rule-repeats">{r.frequency && isFrequencyEligible(r.frequencyClass) ? r.frequency : <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
+              <td style={{ fontSize: 12.5 }} data-testid="rule-control" title="Worked out from Necessary or Lifestyle and how often it recurs; not asked">{controlOf(r.category, r.frequencyClass, r.necessity, r.control) || <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
+              <td style={{ fontSize: 12.5 }} data-testid="rule-purpose">{r.purpose || <span style={{ color: "var(--line)" }}>{"\u2014"}</span>}</td>
               <td style={{ fontSize: 12.5, fontFamily: "'IBM Plex Mono', monospace" }}>{matchCounts.get(r.id) || 0}</td>
-              <td style={{ fontSize: 11.5, color: "var(--ink-soft)", textTransform: "capitalize" }}>{r.source}</td>
+              <td style={{ fontSize: 11.5, color: "var(--ink-soft)", textTransform: "capitalize" }} data-testid="rule-source">{isLibraryRule(r) ? "library" : r.source}{isLibraryRule(r) && r.editedByYou && <span style={{ textTransform: "none", color: "var(--ochre)" }} data-testid="rule-edited"> {"\u00B7"} edited by you</span>}</td>
+              <td data-testid="rule-saved" style={{ fontSize: 11.5, color: "var(--ink-soft)", whiteSpace: "nowrap" }} title={r.createdAt && r.updatedAt && r.createdAt !== r.updatedAt ? "Created " + new Date(r.createdAt).toLocaleString("en-IN") : undefined}>{r.updatedAt || r.createdAt ? new Date(r.updatedAt || r.createdAt).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "\u2014"}</td>
               <td style={{ whiteSpace: "nowrap" }}><button className="bw-btn ghost small" data-testid="edit-rule" onClick={() => setEditingId(r.id)}>Edit</button>{" "}<button className="bw-btn ghost small" onClick={() => removeRule(r.id)}><Trash2 size={12} /></button></td>
             </tr>
           ))}
@@ -12055,7 +14707,7 @@ function RulesTab({ rules, setRules, transactions, onReapplyRules, merchantAlias
             const plan = repairPlans.get(r.id) || { ok: false };
             const rows = (plan.rowIds || []).map((id) => transactions.find((t) => t.id === id)).filter(Boolean);
             return editingId === r.id ? (
-              <div key={r.id} style={{ borderTop: "1px dashed var(--line)", padding: "8px 0" }}><RuleEditor rule={r} onSave={saveRuleEdit} onCancel={() => setEditingId(null)} /></div>
+              <div key={r.id} style={{ borderTop: "1px dashed var(--line)", padding: "8px 0" }}><RuleEditor rule={r} rules={rules} transactions={transactions} onSave={saveRuleEdit} onCancel={() => setEditingId(null)} /></div>
             ) : (
               <div key={r.id} data-dead-rule={r.id} style={{ borderTop: "1px dashed var(--line)", padding: "8px 0" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
@@ -12146,28 +14798,15 @@ function MerchantGroupsPanel({ transactions, merchantAliases, setMerchantAliases
     // but this is the actual data-mutation point, so it shouldn't rely solely on the
     // caller having done so.
     const clean = name.trim().toLowerCase() === "other" ? "Others" : name;
-    setMerchantAliases((prev) => prev.map((g) => (g.id === id ? { ...g, canonical: clean } : g)));
-  }
-
-  // Whether this group's variants get combined for recurring-pattern learning
-  // ("sameCommitment" - an explicit assertion that different bank/UPI text really
-  // describes one recurring bill, like Electricity) or stay separate the way raw
-  // merchant text always has ("category" - the default and the only behavior that
-  // existed before this, safe for a bucket of genuinely different things like
-  // Netflix and Audible both shown under "Subscriptions").
-  function changeGroupType(id, type) {
-    setMerchantAliases((prev) => prev.map((g) => (g.id === id ? { ...g, type } : g)));
+    setMerchantAliases((prev) => renameGroupLists({ merchantAliases: prev }, id, clean).merchantAliases);
+    if (setRules) setRules((prev) => renameGroupLists({ merchantAliases, rules: prev }, id, clean).rules); // a rule that named the group follows its new name
   }
 
   // Take one merchant out of a group (the group goes when its last merchant does). A rule that named this group for the merchant forgets it too,
   // or the group would quietly put the merchant back.
   function removeVariant(id, variant) {
-    const g = merchantAliases.find((x) => x.id === id);
-    setMerchantAliases((prev) => prev.map((x) => (x.id === id ? { ...x, variants: x.variants.filter((v) => v !== variant) } : x)).filter((x) => x.variants.length > 0));
-    if (g && setRules) {
-      const ruleIds = new Set(transactions.filter((t) => (t.merchant || t.description) === variant && t.matchedRuleId).map((t) => t.matchedRuleId));
-      setRules((prev) => prev.map((r) => (r.group && r.group.toLowerCase() === g.canonical.toLowerCase() && ruleIds.has(r.id) ? { ...r, group: undefined } : r)));
-    }
+    setMerchantAliases((prev) => removeVariantLists({ merchantAliases: prev }, id, variant).merchantAliases); // src/review/reviewOps.js, the code that was here
+    if (setRules) setRules((prev) => removeVariantLists({ merchantAliases, rules: prev, transactions }, id, variant).rules);
   }
 
   function addVariants(id, variantsToAdd) {
@@ -12176,7 +14815,8 @@ function MerchantGroupsPanel({ transactions, merchantAliases, setMerchantAliases
   }
 
   function deleteGroup(id) {
-    setMerchantAliases((prev) => prev.filter((g) => g.id !== id));
+    setMerchantAliases((prev) => deleteGroupLists({ merchantAliases: prev }, id).merchantAliases);
+    if (setRules) setRules((prev) => deleteGroupLists({ merchantAliases, rules: prev }, id).rules); // a rule that named it forgets it, so the next import does not put the merchants back
   }
 
   const groupedVariants = new Set(merchantAliases.flatMap((g) => g.variants));
@@ -12186,7 +14826,7 @@ function MerchantGroupsPanel({ transactions, merchantAliases, setMerchantAliases
 
   return (
     <div>
-      <h2 className="bw-h2">Merchant groups</h2>
+      <h2 className="bw-h2">Spending groups</h2>
       <p className="bw-lead">
         Bank descriptions for the same merchant often vary slightly (e.g. "UPI SCAPIA SCAPIA" vs
         "UPI SCAPIA TECHNOLOGY"). Group them under one name so reports and top-merchant lists show one entry
@@ -12209,7 +14849,7 @@ function MerchantGroupsPanel({ transactions, merchantAliases, setMerchantAliases
 
       <div className="bw-section-label" style={{ marginTop: 0 }}>Your groups ({merchantAliases.length})</div>
       {merchantAliases.length === 0 ? (
-        <div className="bw-empty">No merchant groups yet — merge a suggestion above, or create one manually below.</div>
+        <div className="bw-empty">No spending groups yet — merge a suggestion above, or create one manually below.</div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 22 }}>
           {merchantAliases.map((g) => (
@@ -12217,7 +14857,6 @@ function MerchantGroupsPanel({ transactions, merchantAliases, setMerchantAliases
               key={g.id} group={g} counts={txnCountByMerchant}
               availableToAdd={ungroupedRaw} fullDescriptionByKey={fullDescriptionByKey}
               onRename={renameGroup} onRemoveVariant={removeVariant} onAddVariants={addVariants} onDelete={deleteGroup}
-              onChangeType={changeGroupType}
             />
           ))}
         </div>
@@ -12234,71 +14873,17 @@ function MerchantGroupsPanel({ transactions, merchantAliases, setMerchantAliases
 
 /** One algorithmically-suggested merchant cluster, with an editable proposed name and
  *  a one-click "Merge as one" to accept it as a real merchant group. */
-/** Shared type choice for a merchant group - whether its variants should be combined
- *  for recurring-pattern learning ("sameCommitment": an explicit assertion that
- *  different bank/UPI text really describes one recurring bill, like Electricity)
- *  or kept separate the way raw merchant text always has ("category": the default -
- *  safe for a bucket of genuinely different things, like Netflix and Audible both
- *  shown under "Subscriptions", where combining them would fabricate a meaningless
- *  pattern from their unrelated dates). Used by all three group creation/editing
- *  points so the choice and its explanation are worded identically everywhere. */
-function MerchantGroupTypeSelector({ value, onChange }) {
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
-      <label style={{ display: "flex", alignItems: "flex-start", gap: 7, fontSize: 11.5, cursor: "pointer" }}>
-        <input type="radio" checked={value !== "sameCommitment"} onChange={() => onChange("category")} style={{ marginTop: 2 }} />
-        <span>
-          <strong>Spending category</strong> — these are different things (e.g. Netflix and Audible under "Subscriptions").
-          Shown and totaled together, but each keeps learning its own pattern.
-        </span>
-      </label>
-      <label style={{ display: "flex", alignItems: "flex-start", gap: 7, fontSize: 11.5, cursor: "pointer" }}>
-        <input type="radio" checked={value === "sameCommitment"} onChange={() => onChange("sameCommitment")} style={{ marginTop: 2 }} />
-        <span>
-          <strong>Same recurring bill</strong> — this is really one thing with inconsistent bank text (e.g. Electricity
-          billed under different descriptions each month). Combined so its pattern can actually be learned.
-        </span>
-      </label>
-    </div>
-  );
-}
-
-/** Same Group Type choice as MerchantGroupTypeSelector above, terser for
- *  space-constrained contexts (the Review bulk-bar) where a full paragraph per
- *  option doesn't fit - definitions move into InfoTooltip instead of inline text. */
-function MerchantGroupTypeSelectorCompact({ value, onChange }) {
-  return (
-    <div className="bw-type-row">
-      <label>
-        <input type="radio" checked={value !== "sameCommitment"} onChange={() => onChange("category")} />
-        Spending category
-        <InfoTooltip text={'These are different things (e.g. Netflix and Audible under "Subscriptions"). Shown and totaled together, but each keeps learning its own pattern.'} />
-      </label>
-      <label>
-        <input type="radio" checked={value === "sameCommitment"} onChange={() => onChange("sameCommitment")} />
-        Same recurring bill
-        <InfoTooltip text={"This is really one thing with inconsistent bank text (e.g. Electricity billed under different descriptions each month). Combined so its pattern can actually be learned."} />
-      </label>
-    </div>
-  );
-}
-
 function SuggestedClusterRow({ cluster, onMerge }) {
   const [name, setName] = useState(cluster.suggestedName);
-  // Defaults to sameCommitment - an algorithmic suggestion clusters near-duplicate
-  // merchant text, which IS the "same bill, inconsistent description" scenario most
-  // of the time (the whole reason these were suggested together at all).
-  const [type, setType] = useState("sameCommitment");
   return (
     <div style={{ border: "1px solid var(--line)", borderRadius: 6, padding: 12, background: "var(--card)" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 8 }}>
         <input type="text" className="bw-select-inline" style={{ fontSize: 13, fontWeight: 600, width: 220 }} value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="bw-btn small" onClick={() => onMerge(cluster, name, type)}><Merge size={12} /> Merge as one</button>
+        <button className="bw-btn small" onClick={() => onMerge(cluster, name, "category")}><Merge size={12} /> Merge as one</button>
       </div>
       <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 8 }}>
         {cluster.variants.map((v) => `${v.key} (${v.count}× · ${inr(v.total)})`).join(" · ")}
       </div>
-      <MerchantGroupTypeSelector value={type} onChange={setType} />
     </div>
   );
 }
@@ -12374,7 +14959,7 @@ function SearchableMerchantPicker({ options, fullDescriptionByKey, selected, onT
  *  (deleting the group entirely once its last variant is gone), add one or more
  *  ungrouped raw merchant strings to it in a single action, or delete the whole
  *  group. */
-function MerchantGroupRow({ group, availableToAdd, fullDescriptionByKey, counts, onRename, onRemoveVariant, onAddVariants, onDelete, onChangeType }) {
+function MerchantGroupRow({ group, availableToAdd, fullDescriptionByKey, counts, onRename, onRemoveVariant, onAddVariants, onDelete }) {
   const [adding, setAdding] = useState(false);
   const [toAdd, setToAdd] = useState([]);
   // Local draft, separate from group.canonical - lets the person type freely (e.g.
@@ -12429,7 +15014,6 @@ function MerchantGroupRow({ group, availableToAdd, fullDescriptionByKey, counts,
           );
         })}
       </div>
-      <MerchantGroupTypeSelector value={group.type} onChange={(t) => onChangeType(group.id, t)} />
       {!adding ? (
         <button className="bw-btn ghost small" disabled={availableToAdd.length === 0} onClick={() => setAdding(true)}>
           <Plus size={12} /> Add variants
@@ -12458,10 +15042,6 @@ function MerchantGroupRow({ group, availableToAdd, fullDescriptionByKey, counts,
 function ManualMerchantGroupCreator({ availableRaw, fullDescriptionByKey, onCreate }) {
   const [name, setName] = useState("");
   const [selected, setSelected] = useState([]);
-  // Defaults to category - a manually-picked, diverse selection is more likely a
-  // deliberate spending-category grouping than the "same bill, different text"
-  // scenario the algorithmic suggestions above are built to catch.
-  const [type, setType] = useState("category");
 
   function toggle(k) {
     setSelected((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
@@ -12489,9 +15069,8 @@ function ManualMerchantGroupCreator({ availableRaw, fullDescriptionByKey, onCrea
           />
         </div>
       )}
-      {selected.length > 0 && <MerchantGroupTypeSelector value={type} onChange={setType} />}
       <button className="bw-btn small" disabled={!name.trim() || selected.length === 0}
-        onClick={() => { onCreate(name, selected, type); setName(""); setSelected([]); setType("category"); }}>
+        onClick={() => { onCreate(name, selected, "category"); setName(""); setSelected([]); }}>
         <Merge size={12} /> Create group {selected.length > 0 ? `(${selected.length} selected)` : ""}
       </button>
     </div>
@@ -12502,10 +15081,10 @@ function ManualMerchantGroupCreator({ availableRaw, fullDescriptionByKey, onCrea
 /* Cash Flow Overview                                                      */
 /* ---------------------------------------------------------------------- */
 
+// V5.3e step 5d (backlog 593): budgets are set for Necessary and Lifestyle (all of each, however often it happens). The older budgets (Fixed, Variable, Household / Personal) were retired on 23 Nov.
 const BUDGET_BUCKETS = [
-  { key: "Expense-Fixed", label: "Fixed" },
-  { key: "Expense-Variable-Household", label: "Variable · Household" },
-  { key: "Expense-Variable-Personal", label: "Variable · Personal" },
+  { key: "Necessary", label: "Necessary" },
+  { key: "Lifestyle", label: "Lifestyle" },
 ];
 
 /** The unified dashboard — one screen, one card per pillar, each linking to its full
@@ -12516,14 +15095,16 @@ const BUDGET_BUCKETS = [
  *  on GoalsOverview's own near-term/long-term pool allocation — reusing it properly means
  *  lifting that computation up, which is real follow-up work, not something to duplicate
  *  here and risk disagreeing with the real Goals screen. */
-function DashboardOverview({ transactions, accounts, budgets, merchantAliases, holdingSnapshots, otherInvestments, debtSchedules, goals, onGoToView }) {
+function DashboardOverview({ transactions, accounts, budgets, merchantAliases, holdingSnapshots, otherInvestments, debtSchedules, goals, onGoToView, model }) {
+  const loanInterest = useMemo(() => loanInterestByMonth(debtSchedules), [debtSchedules]);
+  const loanGap = useMemo(() => loansWithoutSchedule(transactions, debtSchedules, accounts), [transactions, debtSchedules, accounts]);
   const nwCurrent = useMemo(
-    () => computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules),
-    [accounts, holdingSnapshots, otherInvestments, debtSchedules]
+    () => computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules, model),
+    [accounts, holdingSnapshots, otherInvestments, debtSchedules, model]
   );
   const nwPrevious = useMemo(
-    () => computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInvestments, debtSchedules),
-    [accounts, holdingSnapshots, otherInvestments, debtSchedules]
+    () => computeNetWorthSummaryAsOfPrevious(accounts, holdingSnapshots, otherInvestments, debtSchedules, model),
+    [accounts, holdingSnapshots, otherInvestments, debtSchedules, model]
   );
   const nwDelta = nwCurrent.netWorth - nwPrevious.netWorth;
 
@@ -12537,12 +15118,13 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
       if (t.category === "Expense") {
         const signed = t.direction === "credit" ? -t.amount : t.amount;
         m.expense += signed;
-        const key = pillClass(t.category, t.subCategory, t.frequencyClass);
+        const key = pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t));
         m.buckets[key] = (m.buckets[key] || 0) + signed;
       }
     });
+    addLoanInterest(map, loanInterest);
     return map;
-  }, [transactions]);
+  }, [transactions, loanInterest]);
 
   const months = useMemo(() => [...new Set(transactions.map((t) => monthKey(t.date)))].sort(), [transactions]);
   const lastMonthKey = months.length > 0 ? months[months.length - 1] : null;
@@ -12564,12 +15146,12 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
     const d = ((cur - prev) / prev) * 100;
     return { text: `${d >= 0 ? "\u25B2" : "\u25BC"} ${Math.abs(d).toFixed(0)}%`, color: d >= 0 ? "var(--rust)" : "var(--teal)" };
   }
-  const curHousehold = curM ? (curM.buckets["Expense-Variable-Household"] || 0) : 0;
-  const curPersonal = curM ? (curM.buckets["Expense-Variable-Personal"] || 0) : 0;
-  const prevHousehold = prevM ? (prevM.buckets["Expense-Variable-Household"] || 0) : null;
-  const prevPersonal = prevM ? (prevM.buckets["Expense-Variable-Personal"] || 0) : null;
-  const householdDelta = pctDelta(curHousehold, prevHousehold);
-  const personalDelta = pctDelta(curPersonal, prevPersonal);
+  const curNecessary = curM ? expenseGroupTotal(curM.buckets, "Necessary") : 0;
+  const curLifestyle = curM ? expenseGroupTotal(curM.buckets, "Lifestyle") : 0;
+  const prevNecessary = prevM ? expenseGroupTotal(prevM.buckets, "Necessary") : null;
+  const prevLifestyle = prevM ? expenseGroupTotal(prevM.buckets, "Lifestyle") : null;
+  const necessaryDelta = pctDelta(curNecessary, prevNecessary);
+  const lifestyleDelta = pctDelta(curLifestyle, prevLifestyle);
   const expenseDelta = pctDelta(curM?.expense || 0, prevM?.expense ?? null);
 
   let totalInvested = 0;
@@ -12592,8 +15174,8 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
   let debtThirtyDaysAgo = 0;
   debtAccounts.forEach((acct) => {
     const schedules = debtSchedules.filter((s) => s.accountId === acct.id);
-    if (schedules.length > 0) {
-      const summary = computeDebtSummary(schedules, thirtyDaysAgo);
+    if (schedules.length > 0 || (model && modelSelectors.loanAnchor(model, acct.id, thirtyDaysAgo))) {
+      const summary = debtSummaryOf(model, schedules, acct.id, thirtyDaysAgo);
       if (summary.hasData) debtThirtyDaysAgo += summary.currentOutstanding;
     }
   });
@@ -12603,18 +15185,18 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
   // formula than long-term goals — emergencyMonths x average expense, not inflated
   // cost-today math. Using computeGoalMath for these was the actual bug behind the
   // "0 combined target" — costToday/inflationRate/returnRate are simply unset on them.
-  const holdingsIndexForGoals = useMemo(() => buildHoldingsIndex(accounts, holdingSnapshots), [accounts, holdingSnapshots]);
+  const holdingsIndexForGoals = useMemo(() => buildHoldingsIndex(accounts, holdingSnapshots, otherInvestments), [accounts, holdingSnapshots, otherInvestments]);
   const averageMonthlyExpenseForGoals = useMemo(() => computeAverageMonthlyExpense(transactions), [transactions]);
   const goalRows = goals.map((g) => {
     const isNearTerm = GOAL_TYPE_DEFAULTS[g.type]?.isMonthsBased;
     const target = isNearTerm
       ? Math.round((g.emergencyMonths || 6) * averageMonthlyExpenseForGoals * 100) / 100
-      : computeGoalMath(g.costToday, g.inflationRate, g.returnRate, g.yearsToGoal).targetCorpus;
+      : computeGoalMath(g.costToday, g.inflationRate, g.returnRate, g.yearsToGoal, goalMathOpts(g)).targetCorpus;
     // Near-term: funded = accurately tracked value from its own assigned holdings.
     // Long-term: funded = the goal's own stated manual allocation — a direct field on
     // the goal, not the pool-sufficiency-checked "claimed" amount GoalsOverview computes,
     // since that requires the full shared-pool logic this dashboard doesn't duplicate.
-    const funded = isNearTerm
+    const funded = !holdsTags(g) ? 0 : (isNearTerm || (g.assignedInstrumentKeys || []).length > 0)
       ? computeNearTermGoalTracking(g, holdingsIndexForGoals, accounts, holdingSnapshots).trackedCurrentValue
       : (g.manualLumpsumAllocation || 0);
     const trackedPct = isNearTerm && target > 0 ? Math.min(100, (funded / target) * 100) : null;
@@ -12642,7 +15224,7 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
         </InsightCard>
 
         <InsightCard
-          icon={Wallet} title="Savings" description="What's left of your income after spending" value={inr(savingsAmount)}
+          icon={Wallet} title="Savings" description={loanGap.length > 0 ? "What's left of your income after spending. May be overstated: loan interest is unknown for some loans" : "What's left of your income after spending"} value={inr(savingsAmount)}
           delta={prevSavingsRate !== null ? `${savingsRate.toFixed(0)}% of income saved \u00B7 ${savingsRate >= prevSavingsRate ? "\u25B2" : "\u25BC"} vs last month` : `${savingsRate.toFixed(0)}% of income saved`}
           deltaColor={prevSavingsRate !== null ? (savingsRate >= prevSavingsRate ? "var(--teal)" : "var(--rust)") : "var(--ink-soft)"}
           onClick={() => onGoToView("cashflow")}
@@ -12681,12 +15263,12 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
         >
           <div style={{ marginTop: 2 }}>
             <div className="bw-insight-line">
-              <span style={{ color: "var(--ink-soft)" }}>Household</span>
-              <span><strong style={{ color: "var(--ink)" }}>{inr(curHousehold)}</strong>{householdDelta && <span style={{ color: householdDelta.color, marginLeft: 6 }}>{householdDelta.text}</span>}</span>
+              <span style={{ color: "var(--ink-soft)" }}>Necessary</span>
+              <span><strong style={{ color: "var(--ink)" }}>{inr(curNecessary)}</strong>{necessaryDelta && <span style={{ color: necessaryDelta.color, marginLeft: 6 }}>{necessaryDelta.text}</span>}</span>
             </div>
             <div className="bw-insight-line">
-              <span style={{ color: "var(--ink-soft)" }}>Personal</span>
-              <span><strong style={{ color: "var(--ink)" }}>{inr(curPersonal)}</strong>{personalDelta && <span style={{ color: personalDelta.color, marginLeft: 6 }}>{personalDelta.text}</span>}</span>
+              <span style={{ color: "var(--ink-soft)" }}>Lifestyle</span>
+              <span><strong style={{ color: "var(--ink)" }}>{inr(curLifestyle)}</strong>{lifestyleDelta && <span style={{ color: lifestyleDelta.color, marginLeft: 6 }}>{lifestyleDelta.text}</span>}</span>
             </div>
           </div>
         </InsightCard>
@@ -12713,7 +15295,7 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
  *     resolveAccountBalanceForPeriod's 3-tier confidence (exact/derived/estimate),
  *     aggregated across all bank accounts (waterfall) and shown per-account
  *     (perAccountEquation) so a discrepancy is traceable to a specific account.
- *   - Expense split two ways: Fixed/Variable-Household/Variable-Personal (the
+ *   - Expense split two ways: Fixed/Variable-Necessary/Variable-Lifestyle (the
  *     existing composition), and separately Cash vs Credit Card (expenseByPaymentMethod)
  *     - a card purchase and a debit-card purchase differ in when cash actually
  *     leaves, so this is tracked as its own dimension, not folded into the first.
@@ -12722,7 +15304,9 @@ function DashboardOverview({ transactions, accounts, budgets, merchantAliases, h
  *  Every number here is either summed directly from transactions, or - for
  *  Opening/Closing - resolved through the shared balance resolver, never a separately
  *  tracked or manually-entered figure. */
-function CashFlowOverview({ transactions, setTransactions, accounts, budgets, setBudgets, cashBuffer, setCashBuffer, merchantAliases, rules, goals, holdingSnapshots, onGoToUpload, onGoToReview, onGoToCFO }) {
+function CashFlowOverview({ pendingRepeatIds, debtSchedules, transactions, analysisTransactions, setTransactions, accounts, budgets, setBudgets, cashBuffer, setCashBuffer, merchantAliases, rules, goals, holdingSnapshots, yearlyAnswers, onGoToUpload, onGoToReview, onGoToCFO }) {
+  const loanInterest = useMemo(() => loanInterestByMonth(debtSchedules), [debtSchedules]);
+  const loanGap = useMemo(() => loansWithoutSchedule(transactions, debtSchedules, accounts), [transactions, debtSchedules, accounts]);
   const months = useMemo(() => {
     const s = new Set(transactions.map((t) => monthKey(t.date)));
     return [...s].sort();
@@ -12736,10 +15320,10 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
   const [selectedMonth, setSelectedMonth] = useState("all");
   const [drill, setDrill] = useState(null); // { label, txns }
   const [subView, setSubView] = useState("overview"); // "summary" | "overview" | "events"
-  const [eventsInitialFilter, setEventsInitialFilter] = useState(null); // { period, statusFilter } - set by Summary's drill-down, consumed once by Events on mount
+  const [eventsInitialFilter, setEventsInitialFilter] = useState(null); // { period, statusFilter, month } - set by Summary's drill-down, consumed once by Events on mount
 
-  function drillToEvents(period, statusFilter) {
-    setEventsInitialFilter({ period, statusFilter });
+  function drillToEvents(period, statusFilter, month) {
+    setEventsInitialFilter({ period, statusFilter, month });
     setSubView("events");
   }
 
@@ -12768,50 +15352,55 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
         // reduce spend, not add to it, the same way Investment nets debit-out against credit-in.
         const signedAmt = t.direction === "credit" ? -t.amount : t.amount;
         expense += signedAmt;
-        const key = pillClass(t.category, t.subCategory, t.frequencyClass);
+        const key = pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t));
         compBuckets[key] = (compBuckets[key] || 0) + signedAmt;
         const m = resolveMerchant(t.merchant || t.description, merchantAliases);
         merchantTotals[m] = (merchantTotals[m] || 0) + signedAmt;
       }
     });
+    // Interest on loans (debt schedules) is expense for the savings rate; the principal part is not.
+    const months = [...new Set(scoped.map((t) => monthKey(t.date)))];
+    const loanInt = months.reduce((sum, mk) => sum + (loanInterest[mk] || 0), 0);
+    expense += loanInt;
     const netInvestment = investedOut - investedIn;
     const savings = income - expense; // money left over after spending — investing is tracked separately, not folded in
     const savingsRate = income > 0 ? (savings / income) * 100 : 0;
     const investmentRate = income > 0 ? (netInvestment / income) * 100 : 0;
-    return { income, expense, investedOut, investedIn, netInvestment, savings, savingsRate, investmentRate, compBuckets, merchantTotals };
-  }, [scoped, merchantAliases]);
+    return { income, expense, investedOut, investedIn, netInvestment, savings, savingsRate, investmentRate, compBuckets, merchantTotals, loanInt };
+  }, [scoped, merchantAliases, loanInterest]);
 
   // Expense split by HOW it was paid — Cash (any bank account) vs Credit Card — before
-  // the existing Fixed/Variable split. A card purchase and a debit-card purchase are
+  // the Necessary / Lifestyle split. A card purchase and a debit-card purchase are
   // very different in terms of when the cash actually left, so this distinction matters
-  // on its own, not just as a footnote inside Fixed/Variable.
+  // on its own, not just as a footnote inside the lines below.
+  // V5.3e step 5d (backlog 593): inside each way of paying, a row's line is its necessity (Necessary / Lifestyle, or Not set)
+  // and then Recurring / Irregular / One-Time. Worked out here from the rows; nothing is stored.
   const expenseByPaymentMethod = useMemo(() => {
     const acctTypeMap = {};
     accounts.forEach((a) => { acctTypeMap[a.id] = a.type === "creditCard" ? "creditCard" : "cash"; });
-    const buckets = { cash: { total: 0, fixed: 0, varHousehold: 0, varPersonal: 0 }, creditCard: { total: 0, fixed: 0, varHousehold: 0, varPersonal: 0 } };
-    const recurringByMethod = { cash: {}, creditCard: {} };
-    const merchantsByMethod = { cash: { varHousehold: {}, varPersonal: {} }, creditCard: { varHousehold: {}, varPersonal: {} } };
+    const byMethod = { cash: { total: 0, lines: {}, merchants: {} }, creditCard: { total: 0, lines: {}, merchants: {} }, units: { total: 0, lines: {}, merchants: {} } };
+    const recurringByMethod = { cash: {}, creditCard: {}, units: {} };
     scoped.forEach((t) => {
       if (t.category !== "Expense") return;
-      const method = acctTypeMap[t.accountId] || "cash";
+      const method = t.derivedFrom ? "units" : acctTypeMap[t.accountId] || "cash"; // a charge taken as units (backlog 636) was not paid from the bank
       const signed = t.direction === "credit" ? -t.amount : t.amount;
-      const b = buckets[method];
+      const b = byMethod[method];
       b.total += signed;
       const m = resolveMerchant(t.merchant || t.description, merchantAliases);
+      const lineKey = expenseLineKey(t.frequencyClass, effectiveNecessityOf(t));
+      b.lines[lineKey] = (b.lines[lineKey] || 0) + signed;
+      if (!b.merchants[lineKey]) b.merchants[lineKey] = {};
+      b.merchants[lineKey][m] = (b.merchants[lineKey][m] || 0) + signed;
       if (t.frequencyClass === "Recurring") {
-        b.fixed += signed;
-        if (!recurringByMethod[method][m]) recurringByMethod[method][m] = { merchant: m, total: 0, lastDate: "", frequency: t.frequency || "Monthly" };
-        recurringByMethod[method][m].total += signed;
-        if (t.date >= recurringByMethod[method][m].lastDate) {
-          recurringByMethod[method][m].lastDate = t.date;
-          recurringByMethod[method][m].frequency = t.frequency || "Monthly";
+        const g = expenseLineGroup(lineKey);
+        if (!recurringByMethod[method][g]) recurringByMethod[method][g] = {};
+        const rg = recurringByMethod[method][g];
+        if (!rg[m]) rg[m] = { merchant: m, total: 0, lastDate: "", frequency: t.frequency || "Monthly" };
+        rg[m].total += signed;
+        if (t.date >= rg[m].lastDate) {
+          rg[m].lastDate = t.date;
+          rg[m].frequency = t.frequency || "Monthly";
         }
-      } else if (t.subCategory === "Household") { // Irregular or One-Time: everything that is not a commitment is Variable
-        b.varHousehold += signed;
-        merchantsByMethod[method].varHousehold[m] = (merchantsByMethod[method].varHousehold[m] || 0) + signed;
-      } else if (t.subCategory === "Personal") {
-        b.varPersonal += signed;
-        merchantsByMethod[method].varPersonal[m] = (merchantsByMethod[method].varPersonal[m] || 0) + signed;
       }
     });
     // Amortize each recurring merchant's period total across however many months the
@@ -12821,24 +15410,19 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
     const monthSpan = periodType === "month" ? 1
       : periodType === "year" ? Math.max(months.filter((mk) => mk.startsWith(selectedMonth)).length, 1)
       : Math.max(months.length, 1);
-    const finalizeRecurring = (byMerchant) => Object.values(byMerchant)
+    const finalizeRecurring = (byMerchant) => Object.values(byMerchant || {})
       .map((c) => ({ ...c, amortizedAmount: c.total / monthSpan }))
       .sort((a, b) => b.amortizedAmount - a.amortizedAmount);
-    const topN = (obj, n = 5) => Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, n);
-    return {
-      cash: {
-        ...buckets.cash,
-        recurring: finalizeRecurring(recurringByMethod.cash),
-        topVarHousehold: topN(merchantsByMethod.cash.varHousehold),
-        topVarPersonal: topN(merchantsByMethod.cash.varPersonal),
-      },
-      creditCard: {
-        ...buckets.creditCard,
-        recurring: finalizeRecurring(recurringByMethod.creditCard),
-        topVarHousehold: topN(merchantsByMethod.creditCard.varHousehold),
-        topVarPersonal: topN(merchantsByMethod.creditCard.varPersonal),
-      },
+    const topN = (obj, n = 5) => Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, n);
+    const finish = (method) => {
+      const b = byMethod[method];
+      const top = {};
+      Object.keys(b.merchants).forEach((k) => { top[k] = topN(b.merchants[k]); });
+      const recurring = {};
+      EXPENSE_GROUP_KEYS.forEach((g) => { recurring[g] = finalizeRecurring(recurringByMethod[method][g]); });
+      return { total: b.total, lines: b.lines, top, recurring };
     };
+    return { cash: finish("cash"), creditCard: finish("creditCard"), units: finish("units") };
   }, [scoped, accounts, merchantAliases, months, periodType, selectedMonth]);
 
   // per-month aggregation, reused by the trend chart, MoM comparison, and budget-vs-actual averages
@@ -12846,27 +15430,28 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
     const map = {};
     transactions.forEach((t) => {
       const mk = monthKey(t.date);
-      if (!map[mk]) map[mk] = { income: 0, expense: 0, investedOut: 0, investedIn: 0, buckets: {}, merchants: {}, fixedByFreq: { Monthly: 0, Quarterly: 0, "Semi-Annual": 0, Annual: 0 } };
+      if (!map[mk]) map[mk] = { income: 0, expense: 0, investedOut: 0, investedIn: 0, buckets: {}, merchants: {}, recurringByFreq: { Necessary: {}, Lifestyle: {}, NotSet: {} } };
       const m = map[mk];
       if (t.category === "Income" && t.direction === "credit") m.income += t.amount;
       if (t.category === "Investment") { if (t.direction === "debit") m.investedOut += t.amount; else m.investedIn += t.amount; }
       if (t.category === "Expense") {
         const signedAmt = t.direction === "credit" ? -t.amount : t.amount;
         m.expense += signedAmt;
-        const key = pillClass(t.category, t.subCategory, t.frequencyClass);
+        const key = pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t));
         m.buckets[key] = (m.buckets[key] || 0) + signedAmt;
         const mrc = resolveMerchant(t.merchant || t.description, merchantAliases);
         m.merchants[mrc] = (m.merchants[mrc] || 0) + signedAmt;
         if (t.frequencyClass === "Recurring") {
           const freq = t.frequency || "Monthly";
-          m.fixedByFreq[freq] = (m.fixedByFreq[freq] || 0) + signedAmt;
+          const g = expenseLineGroup(key);
+          m.recurringByFreq[g][freq] = (m.recurringByFreq[g][freq] || 0) + signedAmt;
         }
       }
     });
     return map;
   }, [transactions, merchantAliases]);
 
-  // A Fixed expense's "fair monthly share" depends on how often it actually recurs — an
+  // A Recurring expense's "fair monthly share" depends on how often it actually recurs — an
   // annual insurance payment shouldn't spike one month's budget and vanish for the other 11.
   // Monthly-frequency items count at face value for the month; Annual/Quarterly items are
   // spread evenly across a trailing 12- or 3-month window ending at that month, so every
@@ -12880,12 +15465,19 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
     }
     return keys;
   }
-  function amortizedFixedActual(referenceMk) {
-    const monthly = monthlyTotals[referenceMk]?.fixedByFreq?.Monthly || 0;
-    const annualWindow = trailingMonthKeys(referenceMk, 12).reduce((s, mk) => s + (monthlyTotals[mk]?.fixedByFreq?.Annual || 0), 0);
-    const semiAnnualWindow = trailingMonthKeys(referenceMk, 6).reduce((s, mk) => s + (monthlyTotals[mk]?.fixedByFreq?.["Semi-Annual"] || 0), 0);
-    const quarterlyWindow = trailingMonthKeys(referenceMk, 3).reduce((s, mk) => s + (monthlyTotals[mk]?.fixedByFreq?.Quarterly || 0), 0);
+  // g is Necessary, Lifestyle or NotSet: the Recurring line of that group.
+  function amortizedRecurringActual(referenceMk, g) {
+    const freqOf = (mk, f) => monthlyTotals[mk]?.recurringByFreq?.[g]?.[f] || 0;
+    const monthly = freqOf(referenceMk, "Monthly");
+    const annualWindow = trailingMonthKeys(referenceMk, 12).reduce((s, mk) => s + freqOf(mk, "Annual"), 0);
+    const semiAnnualWindow = trailingMonthKeys(referenceMk, 6).reduce((s, mk) => s + freqOf(mk, "Semi-Annual"), 0);
+    const quarterlyWindow = trailingMonthKeys(referenceMk, 3).reduce((s, mk) => s + freqOf(mk, "Quarterly"), 0);
     return monthly + annualWindow / 12 + semiAnnualWindow / 6 + quarterlyWindow / 3;
+  }
+  // What a month counts against the Necessary or Lifestyle budget: its Recurring line at the fair monthly share, plus its Irregular and One-Time lines as they happened.
+  function budgetActualForMonth(mk, g) {
+    const b = monthlyTotals[mk]?.buckets || {};
+    return amortizedRecurringActual(mk, g) + (b[`Expense-${g}-Irregular`] || 0) + (b[`Expense-${g}-OneTime`] || 0);
   }
 
   // Suggested monthly budget per bucket = median of the last up to 6 months' actuals.
@@ -12894,7 +15486,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
     const out = {};
     BUDGET_BUCKETS.forEach((b) => {
       const recentMonths = months.slice(-6);
-      const vals = recentMonths.map((mk) => (monthlyTotals[mk]?.buckets?.[b.key]) || 0);
+      const vals = recentMonths.map((mk) => budgetActualForMonth(mk, b.key));
       out[b.key] = { value: median(vals), monthsUsed: recentMonths.length };
     });
     return out;
@@ -12906,7 +15498,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
     BUDGET_BUCKETS.forEach((b) => { ctx[b.key] = {}; });
     transactions.forEach((t) => {
       if (t.category !== "Expense") return;
-      const key = pillClass(t.category, t.subCategory, t.frequencyClass);
+      const key = expenseLineGroup(pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t)));
       if (!ctx[key]) return;
       const m = resolveMerchant(t.merchant || t.description, merchantAliases);
       const signedAmt = t.direction === "credit" ? -t.amount : t.amount;
@@ -12921,30 +15513,31 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
 
   const trendData = useMemo(() => months.map((mk) => {
     const m = monthlyTotals[mk] || { income: 0, expense: 0, investedOut: 0, investedIn: 0 };
-    const savings = m.income - m.expense;
+    const savings = m.income - m.expense - (loanInterest[mk] || 0);
     const savingsRate = m.income > 0 ? (savings / m.income) * 100 : 0;
     return {
       month: monthLabel(mk), mk,
-      Income: m.income, Expense: m.expense,
+      Income: m.income, Expense: m.expense + (loanInterest[mk] || 0),
       Investment: m.investedOut - m.investedIn,
       Savings: savings,
       "Savings rate": Number(savingsRate.toFixed(1)),
     };
-  }), [months, monthlyTotals]);
+  }), [months, monthlyTotals, loanInterest]);
 
   // For Zone C's Breakdown section specifically — Income against Expense split by
-  // Fixed/Variable-Household/Variable-Personal, a more granular view than Zone B's
+  // Necessary / Lifestyle / Not set, a more granular view than Zone B's
   // Income/Expense/Investment overview.
   const incomeExpenseTrendData = useMemo(() => months.map((mk) => {
     const m = monthlyTotals[mk] || { income: 0, buckets: {} };
     return {
       month: monthLabel(mk),
       Income: m.income,
-      Fixed: m.buckets["Expense-Fixed"] || 0,
-      "Variable — Household": m.buckets["Expense-Variable-Household"] || 0,
-      "Variable — Personal": m.buckets["Expense-Variable-Personal"] || 0,
+      Necessary: expenseGroupTotal(m.buckets, "Necessary"),
+      Lifestyle: expenseGroupTotal(m.buckets, "Lifestyle"),
+      "Not set": expenseGroupTotal(m.buckets, "NotSet"),
+      "Loan interest": loanInterest[mk] || 0,
     };
-  }), [months, monthlyTotals]);
+  }), [months, monthlyTotals, loanInterest]);
 
   const uncategorized = transactions.filter((t) => !t.category).length;
 
@@ -13177,15 +15770,15 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
       });
     }
 
-    // Expense spike: Fixed or Variable bucket vs last month
+    // Expense spike: Necessary or Lifestyle spend vs last month
     if (curMonth && prevMonth) {
-      ["Expense-Fixed", "Expense-Variable-Household", "Expense-Variable-Personal"].forEach((key) => {
-        const cur = curMonth.buckets?.[key] || 0;
-        const prev = prevMonth.buckets?.[key] || 0;
+      ["Necessary", "Lifestyle"].forEach((key) => {
+        const cur = expenseGroupTotal(curMonth.buckets, key);
+        const prev = expenseGroupTotal(prevMonth.buckets, key);
         if (prev < 500) return;
         const pctUp = ((cur - prev) / prev) * 100;
         if (pctUp > 20) {
-          const label = key === "Expense-Fixed" ? "Fixed expenses" : key.includes("Household") ? "Household spend" : "Personal spend";
+          const label = key === "Necessary" ? "Necessary spend" : "Lifestyle spend";
           found.push({ type: "expense", magnitude: pctUp, text: `${label} is up ${pctUp.toFixed(0)}% vs last month — ${inr(cur)} vs ${inr(prev)}.` });
         }
       });
@@ -13201,7 +15794,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
       BUDGET_BUCKETS.forEach((b) => {
         const budget = budgets[b.key];
         if (!budget) return;
-        const actual = b.key === "Expense-Fixed" ? amortizedFixedActual(selectedMonth) : (curMonth.buckets?.[b.key] || 0);
+        const actual = budgetActualForMonth(selectedMonth, b.key);
         const projected = daysElapsed > 0 ? (actual / daysElapsed) * daysInMonth : actual;
         if (projected > budget * 1.05) {
           const pctOver = ((projected - budget) / budget) * 100;
@@ -13258,7 +15851,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
     return (
       <div>
         {subViewTabs}
-        <CashFlowSummaryView transactions={transactions} accounts={accounts} rules={rules} merchantAliases={merchantAliases} goals={goals} holdingSnapshots={holdingSnapshots} cashBuffer={cashBuffer} setCashBuffer={setCashBuffer} onDrillToEvents={drillToEvents} />
+        <CashFlowSummaryView pendingRepeatIds={pendingRepeatIds} debtSchedules={debtSchedules} transactions={analysisTransactions || transactions} accounts={accounts} rules={rules} merchantAliases={merchantAliases} goals={goals} holdingSnapshots={holdingSnapshots} cashBuffer={cashBuffer} setCashBuffer={setCashBuffer} yearlyAnswers={yearlyAnswers} onDrillToEvents={drillToEvents} />
       </div>
     );
   }
@@ -13268,10 +15861,10 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
       <div>
         {subViewTabs}
         <CashFlowEventsView
-          transactions={transactions} accounts={accounts} rules={rules} merchantAliases={merchantAliases}
-          goals={goals} holdingSnapshots={holdingSnapshots} cashBuffer={cashBuffer}
-          initialPeriod={eventsInitialFilter?.period} initialStatusFilter={eventsInitialFilter?.statusFilter}
-          onConsumedInitialFilter={() => setEventsInitialFilter(null)}
+          transactions={analysisTransactions || transactions} accounts={accounts} rules={rules} merchantAliases={merchantAliases}
+          goals={goals} holdingSnapshots={holdingSnapshots} cashBuffer={cashBuffer} yearlyAnswers={yearlyAnswers}
+          initialPeriod={eventsInitialFilter?.period} initialStatusFilter={eventsInitialFilter?.statusFilter} initialMonth={eventsInitialFilter?.month}
+          onConsumedInitialFilter={() => setEventsInitialFilter(null)} onBack={() => setSubView("summary")}
         />
       </div>
     );
@@ -13328,6 +15921,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
           </ul>
         </div>
       )}
+      {loanGap.length > 0 && <div data-testid="loan-caveat" style={{ fontSize: 12, color: "var(--ink-soft)", margin: "0 0 8px" }}>{LOAN_CAVEAT}</div>}
       <div className="bw-waterfall-card">
         <div className="bw-waterfall" style={{ gridTemplateColumns: "repeat(8, 1fr)" }}>
           <WaterfallNode label="Opening" sublabel="bank cash" value={waterfall.opening} tier={waterfall.openingTier} />
@@ -13336,7 +15930,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
           <WaterfallNode label="Savings" value={totals.savings} rate={totals.income > 0 ? totals.savingsRate : null} />
           <WaterfallOp label="Investments" contribution={-totals.netInvestment} flagPositiveAsUnusual rate={totals.income > 0 ? totals.investmentRate : null} />
           <WaterfallNode label="Net change in cash" value={waterfall.netChangeInCash} />
-          <WaterfallOp label="Transfers" contribution={waterfall.netTransfers} />
+          <WaterfallOp label="Transfers" contribution={waterfall.netTransfers + totals.loanInt} />
           <WaterfallNode label="Closing" sublabel="bank cash" value={waterfall.closing} tier={waterfall.closingTier} />
         </div>
       </div>
@@ -13452,9 +16046,8 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
         <>
           <div className="bw-section-label">Vs. {monthLabel(prevMonthKey)}</div>
           <div className="bw-summary-row" style={{ marginBottom: 22 }}>
-            <MoMCallout label="Fixed" cur={curM.buckets["Expense-Fixed"] || 0} prev={prevM.buckets["Expense-Fixed"] || 0} />
-            <MoMCallout label="Household" cur={curM.buckets["Expense-Variable-Household"] || 0} prev={prevM.buckets["Expense-Variable-Household"] || 0} />
-            <MoMCallout label="Personal" cur={curM.buckets["Expense-Variable-Personal"] || 0} prev={prevM.buckets["Expense-Variable-Personal"] || 0} />
+            <MoMCallout label="Necessary" cur={expenseGroupTotal(curM.buckets, "Necessary")} prev={expenseGroupTotal(prevM.buckets, "Necessary")} />
+            <MoMCallout label="Lifestyle" cur={expenseGroupTotal(curM.buckets, "Lifestyle")} prev={expenseGroupTotal(prevM.buckets, "Lifestyle")} />
             <MoMCallout label="Total expense" cur={curM.expense} prev={prevM.expense} />
           </div>
         </>
@@ -13494,85 +16087,71 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
       {/* ================= ZONE C — where it's coming from / going ================= */}
       <ZoneHeader icon={PieIcon} title="Breakdown" subtitle="Where money is going, where it's coming from, and what recurs" />
       <div className="bw-section-label" style={{ marginTop: 0 }}>Expense</div>
-      <p className="bw-lead" style={{ marginBottom: 12 }}>Split by how it was paid, then by Fixed vs Variable. Click a row to see the underlying transactions.</p>
+      <p className="bw-lead" style={{ marginBottom: 12 }}>Split by how it was paid, then Necessary or Lifestyle, then how often it happens. Click a row to see the underlying transactions.</p>
 
-      {["cash", "creditCard"].map((method) => {
+      {["cash", "creditCard", "units"].map((method) => {
         const data = expenseByPaymentMethod[method];
-        if (!data || (data.fixed === 0 && data.varHousehold === 0 && data.varPersonal === 0)) return null;
-        const methodLabel = method === "cash" ? "Cash (bank accounts)" : "Credit Card";
+        if (!data || EXPENSE_LINE_KEYS.every((k) => Math.round(data.lines[k] || 0) === 0)) return null;
+        const methodLabel = method === "cash" ? "Cash (bank accounts)" : method === "units" ? "Taken from an investment (units cancelled)" : "Credit Card";
         const matchesMethod = (t) => {
           const acct = accounts.find((a) => a.id === t.accountId);
-          const m = acct?.type === "creditCard" ? "creditCard" : "cash";
+          const m = t.derivedFrom ? "units" : acct?.type === "creditCard" ? "creditCard" : "cash";
           return m === method;
         };
         return (
           <div key={method} style={{ marginBottom: 22 }}>
             <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>{methodLabel} — {inr(data.total)}</div>
-            {Math.round(data.total - data.fixed - data.varHousehold - data.varPersonal) > 0 && (
-              <div style={{ fontSize: 11, color: "var(--ink-soft)", marginBottom: 10 }}>
-                {inr(data.total - data.fixed - data.varHousehold - data.varPersonal)} of this isn't split into Fixed / Variable yet — those merchants still need a Household or Personal answer (Review).
-              </div>
-            )}
-
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
-                <span>Fixed</span><span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600 }}>{inr(data.fixed)}</span>
-              </div>
-              {data.recurring.length === 0 ? (
-                <div style={{ fontSize: 11, color: "var(--ink-soft)" }}>No Fixed expenses here yet.</div>
-              ) : (
-                <table className="bw-table">
-                  <thead><tr><th>Merchant</th><th>Frequency</th><th style={{ textAlign: "right" }}>~ Per month</th></tr></thead>
-                  <tbody>
-                    {data.recurring.map((c) => (
-                      <tr key={c.merchant} style={{ cursor: "pointer" }}
-                        onClick={() => openDrill(c.merchant || "—", (t) => t.category === "Expense" && t.frequencyClass === "Recurring" && matchesMethod(t) && resolveMerchant(t.merchant || t.description, merchantAliases) === c.merchant)}>
-                        <td>{c.merchant || "—"}</td>
-                        <td><span className="bw-pill" style={{ background: "var(--slate)", fontSize: 10 }}>{c.frequency}</span></td>
-                        <td className="bw-amt debit">{inr(c.amortizedAmount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            <div className="bw-grid2">
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
-                  <span>Variable — Household</span><span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600 }}>{inr(data.varHousehold)}</span>
+            {EXPENSE_GROUP_KEYS.map((g) => {
+              const groupLines = EXPENSE_PATTERN_KEYS.map((p) => `Expense-${g}-${p}`);
+              const groupTotal = groupLines.reduce((s, k) => s + (data.lines[k] || 0), 0);
+              if (groupLines.every((k) => Math.round(data.lines[k] || 0) === 0)) return null;
+              return (
+                <div key={g} style={{ marginBottom: 14 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>
+                    <span>{EXPENSE_GROUP_LABEL[g]}</span><span style={{ fontFamily: "'IBM Plex Mono', monospace" }}>{inr(groupTotal)}</span>
+                  </div>
+                  {g === "NotSet" && (
+                    <div style={{ fontSize: 11, color: "var(--ink-soft)", marginBottom: 6 }}>These merchants still need a Necessary or Lifestyle answer (Review).</div>
+                  )}
+                  {groupLines.map((key, i) => {
+                    const p = EXPENSE_PATTERN_KEYS[i];
+                    if (Math.round(data.lines[key] || 0) === 0) return null;
+                    const drill = (m) => (t) => t.category === "Expense" && expenseLineKey(t.frequencyClass, effectiveNecessityOf(t)) === key && matchesMethod(t) && resolveMerchant(t.merchant || t.description, merchantAliases) === m;
+                    return (
+                      <div key={key} style={{ marginBottom: 10, marginLeft: 10 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 4 }}>
+                          <span>{EXPENSE_PATTERN_LABEL[p]}</span><span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600 }}>{inr(data.lines[key])}</span>
+                        </div>
+                        {p === "Recurring" ? (
+                          <table className="bw-table">
+                            <thead><tr><th>Merchant</th><th>Frequency</th><th style={{ textAlign: "right" }}>~ Per month</th></tr></thead>
+                            <tbody>
+                              {data.recurring[g].map((c) => (
+                                <tr key={c.merchant} style={{ cursor: "pointer" }} onClick={() => openDrill(c.merchant || "—", drill(c.merchant))}>
+                                  <td>{c.merchant || "—"}</td>
+                                  <td><span className="bw-pill" style={{ background: "var(--slate)", fontSize: 10 }}>{c.frequency}</span></td>
+                                  <td className="bw-amt debit">{inr(c.amortizedAmount)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        ) : (
+                          <table className="bw-table">
+                            <tbody>
+                              {(data.top[key] || []).map(([m, v]) => (
+                                <tr key={m} style={{ cursor: "pointer" }} onClick={() => openDrill(m || "—", drill(m))}>
+                                  <td>{m || "—"}</td><td className="bw-amt debit">{inr(v)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-                {data.topVarHousehold.length === 0 ? <div style={{ fontSize: 11, color: "var(--ink-soft)" }}>Nothing here yet.</div> : (
-                  <table className="bw-table">
-                    <tbody>
-                      {data.topVarHousehold.map(([m, v]) => (
-                        <tr key={m} style={{ cursor: "pointer" }}
-                          onClick={() => openDrill(m || "—", (t) => t.category === "Expense" && t.frequencyClass !== "Recurring" && t.subCategory === "Household" && matchesMethod(t) && resolveMerchant(t.merchant || t.description, merchantAliases) === m)}>
-                          <td>{m || "—"}</td><td className="bw-amt debit">{inr(v)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
-                  <span>Variable — Personal</span><span style={{ fontFamily: "'IBM Plex Mono', monospace", fontWeight: 600 }}>{inr(data.varPersonal)}</span>
-                </div>
-                {data.topVarPersonal.length === 0 ? <div style={{ fontSize: 11, color: "var(--ink-soft)" }}>Nothing here yet.</div> : (
-                  <table className="bw-table">
-                    <tbody>
-                      {data.topVarPersonal.map(([m, v]) => (
-                        <tr key={m} style={{ cursor: "pointer" }}
-                          onClick={() => openDrill(m || "—", (t) => t.category === "Expense" && t.frequencyClass !== "Recurring" && t.subCategory === "Personal" && matchesMethod(t) && resolveMerchant(t.merchant || t.description, merchantAliases) === m)}>
-                          <td>{m || "—"}</td><td className="bw-amt debit">{inr(v)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
+              );
+            })}
           </div>
         );
       })}
@@ -13588,9 +16167,10 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
               <Tooltip formatter={(v) => inr(v)} contentStyle={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 6, fontSize: 12 }} labelStyle={{ color: "var(--ink)" }} itemStyle={{ color: "var(--ink)" }} />
               <Legend wrapperStyle={{ fontSize: 11, color: "var(--ink)" }} />
               <Bar dataKey="Income" fill={PALETTE.Income} radius={[3, 3, 0, 0]} />
-              <Bar dataKey="Fixed" stackId="expense" fill={PALETTE["Expense-Fixed"]} radius={[0, 0, 0, 0]} />
-              <Bar dataKey="Variable — Household" stackId="expense" fill={PALETTE["Expense-Variable-Household"]} radius={[0, 0, 0, 0]} />
-              <Bar dataKey="Variable — Personal" stackId="expense" fill={PALETTE["Expense-Variable-Personal"]} radius={[3, 3, 0, 0]} />
+              <Bar dataKey="Necessary" stackId="expense" fill={PALETTE["Expense-Necessary-Irregular"]} radius={[0, 0, 0, 0]} />
+              <Bar dataKey="Lifestyle" stackId="expense" fill={PALETTE["Expense-Lifestyle-Irregular"]} radius={[0, 0, 0, 0]} />
+              {incomeExpenseTrendData.some((d) => Math.round(d["Not set"]) !== 0) && <Bar dataKey="Not set" stackId="expense" fill={PALETTE["Expense-NotSet-Irregular"]} radius={[0, 0, 0, 0]} />}
+              <Bar dataKey="Loan interest" stackId="expense" fill="var(--ink-soft)" radius={[3, 3, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </>
@@ -13640,9 +16220,9 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
         <Target size={14} style={{ verticalAlign: -2, marginRight: 5 }} />Budget vs actual
       </div>
       <p className="bw-lead" style={{ marginBottom: 12 }}>
-        Set a rough monthly budget per bucket — leave at 0 to skip.{" "}
+        Set a rough monthly budget for Necessary and for Lifestyle — leave at 0 to skip.{" "}
         {periodType === "all" && "Showing your average monthly actual across all imported months."}
-        {periodType === "month" && `Actual for ${monthLabel(selectedMonth)} — Fixed shows an amortized monthly share, so an annual bill like insurance doesn't spike a single month.`}
+        {periodType === "month" && `Actual for ${monthLabel(selectedMonth)} — Recurring bills count at an amortized monthly share, so an annual bill like insurance doesn't spike a single month.`}
         {periodType === "year" && `Year-to-date actual for ${selectedMonth}, compared to a prorated annual target (monthly budget × months elapsed).`}
       </p>
       <div style={{ display: "flex", flexDirection: "column", gap: 16, marginBottom: 8 }}>
@@ -13652,15 +16232,15 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
 
           let actual, budgetTarget, targetLabel;
           if (periodType === "all") {
-            actual = (totals.compBuckets[b.key] || 0) / Math.max(months.length, 1);
+            actual = expenseGroupTotal(totals.compBuckets, b.key) / Math.max(months.length, 1);
             budgetTarget = monthlyBudget;
             targetLabel = "avg/month of";
           } else if (periodType === "year") {
-            actual = totals.compBuckets[b.key] || 0;
+            actual = expenseGroupTotal(totals.compBuckets, b.key);
             budgetTarget = monthlyBudget * Math.max(monthsElapsedInYear, 1);
             targetLabel = `of ${monthsElapsedInYear}-month target`;
           } else {
-            actual = b.key === "Expense-Fixed" ? amortizedFixedActual(selectedMonth) : (totals.compBuckets[b.key] || 0);
+            actual = budgetActualForMonth(selectedMonth, b.key);
             budgetTarget = monthlyBudget;
             targetLabel = "of";
           }
@@ -13672,8 +16252,8 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
           return (
             <div key={b.key}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, marginBottom: 4, gap: 10, flexWrap: "wrap" }}>
-                <span>{b.label}{b.key === "Expense-Fixed" && periodType === "month" && (
-                  <span style={{ fontSize: 9.5, color: "var(--teal)", marginLeft: 6 }}>(amortized)</span>
+                <span>{b.label}{periodType === "month" && (
+                  <span style={{ fontSize: 9.5, color: "var(--teal)", marginLeft: 6 }}>(recurring amortized)</span>
                 )}</span>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: over ? "var(--rust)" : "var(--ink)" }}>{inr(actual)}</span>
@@ -13688,7 +16268,7 @@ function CashFlowOverview({ transactions, setTransactions, accounts, budgets, se
               </div>
               {budgetTarget > 0 && (
                 <div style={{ height: 8, background: "var(--paper)", borderRadius: 3, overflow: "hidden", border: "1px solid var(--line)" }}>
-                  <div style={{ width: `${Math.min(100, pct)}%`, height: "100%", background: over ? "var(--rust)" : PALETTE[b.key], transition: "width 0.3s" }} />
+                  <div style={{ width: `${Math.min(100, pct)}%`, height: "100%", background: over ? "var(--rust)" : PALETTE[`Expense-${b.key}-Irregular`], transition: "width 0.3s" }} />
                 </div>
               )}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 5 }}>
@@ -13912,15 +16492,10 @@ function ListView({ transactions, accounts, rules, merchantAliases }) {
   const closingBalance = useMemo(() => {
     if (!isCurrentMonth) return monthEndStr <= todayStr ? resolveAggregateBalance(monthEndStr) : null;
     if (openingBalance === null) return null;
-    const dailyDiscretionary = (() => {
-      const medianMonthly = computeMedianMonthlyDiscretionary(transactions, viewYear, viewMonth);
-      const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
-      const daysRemaining = Math.max(1, daysInMonth - Number(todayStr.slice(8, 10)));
-      return medianMonthly / daysRemaining;
-    })();
+    const dailyIrregular = computeDailyIrregularEstimate(transactions, viewYear, viewMonth, todayStr);
     const todaysBalance = resolveAggregateBalance(todayStr);
     if (todaysBalance === null) return null;
-    const projection = computeProjectedDailyBalances(todaysBalance, todayStr, monthEndStr, thisMonthRows.filter((r) => r.status !== "Actual" && r.status !== "Sometime this month").map((r) => ({ date: r.date, kind: r.status === "Overdue" ? "overdue" : "projected", direction: r.direction, amount: r.amount })), dailyDiscretionary);
+    const projection = computeProjectedDailyBalances(todaysBalance, todayStr, monthEndStr, thisMonthRows.filter((r) => r.status !== "Actual" && r.status !== "Sometime this month").map((r) => ({ date: r.date, kind: r.status === "Overdue" ? "overdue" : "projected", direction: r.direction, amount: r.amount })), dailyIrregular);
     return projection.length > 0 ? projection[projection.length - 1].balance : null;
   }, [isCurrentMonth, monthEndStr, todayStr, openingBalance, transactions, viewYear, viewMonth, thisMonthRows]);
 
@@ -13997,7 +16572,7 @@ function ListView({ transactions, accounts, rules, merchantAliases }) {
                       <td>{r.name}</td>
                       <td>
                         {r.category ? (
-                          <span className="bw-pill" style={{ background: PALETTE[pillClass(r.category, r.subCategory, r.frequencyClass)] || "#999", fontSize: 10 }}>
+                          <span className="bw-pill" style={{ background: PALETTE[pillClass(r.category, r.subCategory, r.frequencyClass, r.necessity)] || "#999", fontSize: 10 }}>
                             {r.category}{r.subCategory ? ` / ${r.subCategory}` : ""}
                           </span>
                         ) : "—"}
@@ -14023,7 +16598,7 @@ function ListView({ transactions, accounts, rules, merchantAliases }) {
                       </td>
                       <td>
                         {dr.allSameCategory ? (
-                          <span className="bw-pill" style={{ background: PALETTE[pillClass(first.category, first.subCategory, first.frequencyClass)] || "#999", fontSize: 10 }}>
+                          <span className="bw-pill" style={{ background: PALETTE[pillClass(first.category, first.subCategory, first.frequencyClass, first.necessity)] || "#999", fontSize: 10 }}>
                             {first.category}{first.subCategory ? ` / ${first.subCategory}` : ""}
                           </span>
                         ) : <span style={{ fontSize: 11, color: "var(--ink-soft)" }}>Mixed</span>}
@@ -14039,7 +16614,7 @@ function ListView({ transactions, accounts, rules, merchantAliases }) {
                         <td style={{ paddingLeft: 26 }}>{r.name}</td>
                         <td>
                           {r.category ? (
-                            <span className="bw-pill" style={{ background: PALETTE[pillClass(r.category, r.subCategory, r.frequencyClass)] || "#999", fontSize: 10 }}>
+                            <span className="bw-pill" style={{ background: PALETTE[pillClass(r.category, r.subCategory, r.frequencyClass, r.necessity)] || "#999", fontSize: 10 }}>
                               {r.category}{r.subCategory ? ` / ${r.subCategory}` : ""}
                             </span>
                           ) : "—"}
@@ -14125,14 +16700,15 @@ const CASH_FLOW_EVENT_BUCKET_LABEL = { SCHEDULED: "Scheduled", EXPECTED: "Expect
  *  (chart point assembly, insight text formatting) from their already-computed
  *  output. */
 /** The Performance table itself - months as columns, Actual/Projected/Variance as
- *  rows, at the Total level. Every cell is a drill-down entry point into
- *  PerformanceAuditDrawer, not just a specific row - clicking anywhere in a month's
- *  column opens that month's audit. */
+ *  rows, at the Total level. Clicking the Actual, Forecast or Difference figure of a
+ *  month opens Cash Flow Events for that month (forecast against actual by spending group). */
 function CashFlowPerformanceSection({ performance, monthKeys, onSelectMonth }) {
+  const [oneOffMonth, setOneOffMonth] = useState(null);
+  const oneOffShown = oneOffMonth && performance[oneOffMonth] ? performance[oneOffMonth].oneOff.items : [];
   return (
     <div style={{ marginBottom: 26 }}>
       <h2 className="bw-h2" style={{ marginBottom: 2 }}>Cash Flow Performance</h2>
-      <p className="bw-lead" style={{ marginBottom: 14 }}>How actual cash flow compared with what was forecast and planned.</p>
+      <p className="bw-lead" style={{ marginBottom: 14 }}>How actual cash flow compared with what was forecast and planned. Income and spending only, as money moved through your bank accounts. One-time items are listed apart because they are never forecast. Each past month's forecast is rebuilt from the data before that month.</p>
       <div style={{ overflowX: "auto" }}>
         <table className="bw-table">
           <thead>
@@ -14154,13 +16730,14 @@ function CashFlowPerformanceSection({ performance, monthKeys, onSelectMonth }) {
               <td>Forecast</td>
               {monthKeys.map((mk) => (
                 <td key={mk} className="bw-amt" style={{ cursor: "pointer", color: "var(--ink-soft)" }} onClick={() => onSelectMonth(mk)}>
-                  {inr(performance[mk].projected.total)}
+                  {performance[mk].hasHistory ? inr(performance[mk].projected.total) : "Not enough history"}
                 </td>
               ))}
             </tr>
             <tr>
               <td>Difference</td>
               {monthKeys.map((mk) => {
+                if (!performance[mk].hasHistory) return <td key={mk} className="bw-amt" style={{ color: "var(--ink-soft)" }}>—</td>;
                 const variance = performance[mk].actual.total - performance[mk].projected.total;
                 return (
                   <td
@@ -14172,114 +16749,44 @@ function CashFlowPerformanceSection({ performance, monthKeys, onSelectMonth }) {
                 );
               })}
             </tr>
+            <tr data-testid="perf-oneoff-row">
+              <td style={{ color: "var(--ink-soft)" }}>One-time items (not forecast, not in Actual)</td>
+              {monthKeys.map((mk) => {
+                const o = performance[mk].oneOff;
+                return (
+                  <td key={mk} className="bw-amt" style={{ color: "var(--ink-soft)", cursor: o.items.length ? "pointer" : "default", textDecoration: o.items.length ? "underline dotted" : "none" }}
+                    data-testid={"perf-oneoff-" + mk} onClick={() => o.items.length && setOneOffMonth(oneOffMonth === mk ? null : mk)}>
+                    {o.items.length ? `${o.total >= 0 ? "+" : "−"}${inr(Math.abs(o.total))}` : "—"}
+                  </td>
+                );
+              })}
+            </tr>
           </tbody>
         </table>
       </div>
-    </div>
-  );
-}
-
-/** Cash Flow Performance's Audit Drawer - given one month's already-computed
- *  rollup (actual + projected, both nested total -> byCategory -> bySub2), drills
- *  from Category down to Sub2 down to the real underlying Actual transactions, all
- *  within the same panel via internal state rather than stacking separate drawers.
- *  Reuses the same fixed-overlay panel and DetailField/row visual language as
- *  EventDetailDrawer, rather than inventing a new drawer pattern. */
-function PerformanceAuditDrawer({ monthData, accountName, onClose }) {
-  const [drill, setDrill] = useState({ level: "category", category: null });
-  const { actual, projected, label } = monthData;
-
-  let rows = [];
-  let title = label;
-  let backTo = null;
-
-  if (drill.level === "category") {
-    const categories = new Set([...Object.keys(actual.byCategory), ...Object.keys(projected.byCategory)]);
-    rows = [...categories].sort().map((cat) => ({
-      key: cat, name: cat,
-      actualTotal: actual.byCategory[cat]?.total || 0,
-      projectedTotal: projected.byCategory[cat]?.total || 0,
-      onClick: () => setDrill({ level: "sub2", category: cat }),
-    }));
-  } else if (drill.level === "sub2") {
-    const actualSub2 = actual.byCategory[drill.category]?.bySub2 || {};
-    const projectedSub2 = projected.byCategory[drill.category]?.bySub2 || {};
-    const labels = new Set([...Object.keys(actualSub2), ...Object.keys(projectedSub2)]);
-    rows = [...labels].sort().map((lbl) => ({
-      key: lbl, name: lbl,
-      actualTotal: actualSub2[lbl]?.total || 0,
-      projectedTotal: projectedSub2[lbl]?.total || 0,
-      underlyingActualEvents: actualSub2[lbl]?.events || [],
-      onClick: (actualSub2[lbl]?.events || []).length > 0 ? () => setDrill({ level: "transactions", category: drill.category, sub2Label: lbl }) : null,
-    }));
-    title = `${label} · ${drill.category}`;
-    backTo = () => setDrill({ level: "category", category: null });
-  } else if (drill.level === "transactions") {
-    const actualSub2 = actual.byCategory[drill.category]?.bySub2 || {};
-    rows = actualSub2[drill.sub2Label]?.events || [];
-    title = `${label} · ${drill.category} · ${drill.sub2Label}`;
-    backTo = () => setDrill({ level: "sub2", category: drill.category });
-  }
-
-  return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(33,38,43,0.35)", zIndex: 60, display: "flex", justifyContent: "flex-end" }}>
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{ width: "min(460px, 100%)", background: "var(--card)", height: "100%", overflowY: "auto", padding: 22, boxShadow: "-4px 0 16px rgba(0,0,0,0.12)" }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {backTo && <button className="bw-btn ghost small" onClick={backTo}>‹ Back</button>}
-            <div style={{ fontFamily: "'Fraunces', serif", fontSize: 16, fontWeight: 600 }}>{title}</div>
-          </div>
-          <button className="bw-btn ghost small" onClick={onClose}><X size={14} /></button>
-        </div>
-        <p style={{ fontSize: 11.5, color: "var(--ink-soft)", margin: "6px 0 16px" }}>
-          {drill.level === "category" ? "Actual vs projected, by category."
-            : drill.level === "sub2" ? "Actual vs projected, by sub category."
-            : "The real transactions behind this actual total."}
-        </p>
-
-        {drill.level === "transactions" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            {rows.length === 0 ? <div className="bw-empty">No transactions.</div> : [...rows].sort((a, b) => a.date.localeCompare(b.date)).map((e) => (
-              <div key={e.id} style={{ border: "1px solid var(--line)", borderRadius: 4, padding: "6px 8px", fontSize: 12 }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span>{e.name}</span>
-                  <span className={`bw-amt ${e.direction === "inflow" ? "credit" : "debit"}`}>{e.direction === "inflow" ? "+" : "−"}{inr(e.amount)}</span>
-                </div>
-                <div style={{ fontSize: 10.5, color: "var(--ink-soft)", marginTop: 1 }}>
-                  {shortDateLabel(e.date)}{e.accountId ? ` · ${accountName(e.accountId)}` : ""}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
+      {oneOffMonth && (
+        <div data-testid="perf-oneoff-list" style={{ marginTop: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>One-time items in {monthLabel(oneOffMonth)}</div>
           <table className="bw-table">
-            <thead><tr><th></th><th style={{ textAlign: "right" }}>Actual</th><th style={{ textAlign: "right" }}>Forecast</th><th style={{ textAlign: "right" }}>Difference</th></tr></thead>
             <tbody>
-              {rows.map((r) => {
-                const variance = r.actualTotal - r.projectedTotal;
-                return (
-                  <tr key={r.key} style={r.onClick ? { cursor: "pointer" } : undefined} onClick={r.onClick || undefined}>
-                    <td>{r.name}</td>
-                    <td className="bw-amt">{inr(r.actualTotal)}</td>
-                    <td className="bw-amt" style={{ color: "var(--ink-soft)" }}>{inr(r.projectedTotal)}</td>
-                    <td className="bw-amt" style={{ color: variance >= 0 ? "var(--teal)" : "var(--rust)" }}>{variance >= 0 ? "+" : "−"}{inr(Math.abs(variance))}</td>
-                  </tr>
-                );
-              })}
+              {oneOffShown.map((i, idx) => (
+                <tr key={idx}>
+                  <td>{i.date}</td><td>{i.label}</td><td style={{ color: "var(--ink-soft)" }}>{i.category}</td>
+                  <td className="bw-amt">{i.signed >= 0 ? "+" : "−"}{inr(Math.abs(i.signed))}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, cashBuffer, setCashBuffer, onDrillToEvents }) {
+function CashFlowSummaryView({ pendingRepeatIds, debtSchedules, transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, cashBuffer, setCashBuffer, yearlyAnswers, onDrillToEvents }) {
+  const loanInterest = useMemo(() => loanInterestByMonth(debtSchedules), [debtSchedules]);
+  const loanGap = useMemo(() => loansWithoutSchedule(transactions, debtSchedules, accounts), [transactions, debtSchedules, accounts]);
   const [horizonMonths, setHorizonMonths] = useState(3);
-  const [selectedPerformanceMonth, setSelectedPerformanceMonth] = useState(null);
   const todayStr = new Date().toISOString().slice(0, 10);
   const currentMonthKey = todayStr.slice(0, 7);
   const bankAccounts = useMemo(() => accounts.filter((a) => a.type === "bank"), [accounts]);
@@ -14297,21 +16804,25 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
     return keys;
   }, [currentMonthKey]);
   const performance = useMemo(
-    () => computeCashFlowPerformance(transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, performanceMonthKeys),
-    [transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, performanceMonthKeys]
+    () => computeCashFlowPerformance(transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, performanceMonthKeys, yearlyAnswers || {}),
+    [transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, performanceMonthKeys, yearlyAnswers]
   );
   const accountName = (id) => accounts.find((a) => a.id === id)?.nickname || "—";
 
-  const actualCashState = useMemo(() => computeAggregateCashBalance(bankAccounts, transactions, todayStr), [bankAccounts, transactions, todayStr]);
+  // Version 2 step V4 (backlog 404): the projection's starting balance is read from the model,
+  // the same answer Home's cash tile gives, so the two cannot start from different figures.
+  const cashModel = useMemo(() => modelFromAppState({ accounts, transactions: transactions || [], holdingSnapshots: [], otherInvestments: [], debtSchedules: [] }).store, [accounts, transactions]);
+  const actualCashState = useMemo(() => cashOn(cashModel, modelSelectors, todayStr).value, [cashModel, todayStr]);
 
   const commitments = useMemo(() => computeRecurringCommitments(transactions, accounts, rules, merchantAliases), [transactions, accounts, rules, merchantAliases]);
-  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases), [transactions, merchantAliases]);
-  const forecastStreams = useMemo(() => computeForecastStreams(transactions, accounts, commitments, merchantAliases, currentMonthKey), [transactions, accounts, commitments, merchantAliases, currentMonthKey]);
+  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases, accounts), [transactions, merchantAliases, accounts]);
+  const forecastStreams = useMemo(() => computeForecastStreams(transactions, accounts, commitments, merchantAliases, currentMonthKey, yearlyAnswers || {}), [transactions, accounts, commitments, merchantAliases, currentMonthKey, yearlyAnswers]);
 
+  const plannedSpends = useMemo(() => computePlannedSpends(goals, holdingSnapshots, accounts, transactions), [goals, holdingSnapshots, accounts, transactions]);
   const projection = useMemo(() => {
     if (actualCashState === null) return null;
-    return computeCashProjection(actualCashState, todayStr, horizonMonths, { commitments, amountBehaviors, forecastStreams, accounts, cashBuffer });
-  }, [actualCashState, todayStr, horizonMonths, commitments, amountBehaviors, forecastStreams, accounts, cashBuffer]);
+    return computeCashProjection(actualCashState, todayStr, horizonMonths, { commitments, amountBehaviors, forecastStreams, accounts, cashBuffer, plannedSpends });
+  }, [actualCashState, todayStr, horizonMonths, commitments, amountBehaviors, forecastStreams, accounts, cashBuffer, plannedSpends]);
 
   const cashFlowEvents = useMemo(() => {
     if (!projection) return null;
@@ -14324,7 +16835,7 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
   const eventSummary = useMemo(() => (cashFlowEvents ? computeCashFlowEventSummary(cashFlowEvents) : null), [cashFlowEvents]);
 
   const projectedSavingsRate = useMemo(() => (eventSummary ? computeProjectedSavingsRate(eventSummary) : null), [eventSummary]);
-  const actualSavingsRate = useMemo(() => computeActualSavingsRate(transactions, 6, currentMonthKey), [transactions, currentMonthKey]);
+  const actualSavingsRate = useMemo(() => computeActualSavingsRate(transactions, 6, currentMonthKey, loanInterest), [transactions, currentMonthKey, loanInterest]);
 
   // A short trailing "actual" segment for the chart's left-hand side, so the
   // trajectory visually starts from somewhere rather than appearing from nowhere at
@@ -14336,11 +16847,11 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
       const d = new Date(todayStr);
       d.setMonth(d.getMonth() - i);
       const dateStr = d.toISOString().slice(0, 10);
-      const balance = computeAggregateCashBalance(bankAccounts, transactions, dateStr);
+      const balance = cashOn(cashModel, modelSelectors, dateStr).value;
       if (balance !== null) points.push({ date: dateStr, balance });
     }
     return points;
-  }, [bankAccounts, transactions, todayStr]);
+  }, [cashModel, todayStr]);
 
   // Two separate series (actualBalance / projectedBalance) sharing one x-axis, each
   // null outside its own range, overlapping at today so the two lines visually
@@ -14375,10 +16886,10 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
     if (projectedSavingsRate.rate != null && actualSavingsRate.rate != null) {
       const diff = projectedSavingsRate.rate - actualSavingsRate.rate;
       const trend = Math.abs(diff) < 1 ? "in line with" : diff > 0 ? "up from" : "down from";
-      parts.push(`Your forecast savings rate is ${Math.round(projectedSavingsRate.rate)}%, ${trend} your recent actual rate of ${Math.round(actualSavingsRate.rate)}%.`);
+      parts.push(`Your forecast savings rate is ${Math.round(projectedSavingsRate.rate)}%, ${trend} your recent actual rate of ${Math.round(actualSavingsRate.rate)}%.${loanGap.length > 0 ? " The actual rate may be overstated: some loan interest is unknown." : ""}`);
     }
     return parts.join(" ");
-  }, [projection, projectedSavingsRate, actualSavingsRate, cashBuffer, horizonMonths]);
+  }, [projection, projectedSavingsRate, actualSavingsRate, cashBuffer, horizonMonths, loanGap]);
 
   if (transactions.length === 0) {
     return <div className="bw-empty">Import a statement first — the cash flow summary fills in as soon as there's data.</div>;
@@ -14403,7 +16914,7 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
       </div>
 
       {/* 0. HISTORY - Cash Flow Performance (Actual vs Projected, a genuine backtest) */}
-      <CashFlowPerformanceSection performance={performance} monthKeys={performanceMonthKeys} onSelectMonth={setSelectedPerformanceMonth} />
+      <CashFlowPerformanceSection performance={performance} monthKeys={performanceMonthKeys} onSelectMonth={(mk) => onDrillToEvents && onDrillToEvents("thisMonth", "all", mk)} />
 
       {/* 1. WHERE AM I? - Actual Cash State */}
       <div style={{ marginBottom: 24 }}>
@@ -14438,6 +16949,81 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
             </div>
           );
         })}
+        {projection && plannedSpends.length > 0 && (() => {
+          const endDate = projection.horizon.endDate;
+          const beyond = plannedSpends.filter((p) => p.date > endDate);
+          const lastDay = projection.dailyStates[projection.dailyStates.length - 1];
+          const reserved = lastDay ? lastDay.reserved || 0 : 0;
+          const monthly = plannedSpends.filter((p) => p.method === "reserve" && p.date > todayStr).reduce((s, p) => s + (p.reserveMonthly || 0), 0);
+          if (beyond.length === 0 && reserved === 0) return null;
+          return (
+            <div className="bw-stat" data-testid="planned-note" style={{ gridColumn: "1 / -1" }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>Planned spends</div>
+              {reserved > 0 && (
+                <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 4 }} data-testid="planned-reserved">
+                  Set aside for planned spends by the end of these {horizonMonths} month{horizonMonths === 1 ? "" : "s"}: <strong>{inr(reserved)}</strong>{monthly > 0 ? ` (${inr(monthly)} a month)` : ""}. It stays in your bank balance; free to use by then: <strong>{inr((lastDay.balance || 0) - reserved)}</strong>.
+                </div>
+              )}
+              {beyond.map((p) => (
+                <div key={p.goalId} style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 4 }} data-testid="planned-beyond">
+                  Beyond this horizon: {p.name}, {inr(p.outflow)} on {p.date}. Choose a longer horizon to see it in the projection.
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+        {projection && (() => {
+          const fc = freeCashNext30(projection, (cashBuffer || 0) + goals.filter((g) => g && g.type === "emergency").reduce((sum, g) => sum + (g.emergencyCash || 0), 0), todayStr);
+          if (fc.state === "none") return null;
+          const dt = (iso) => shortDateLabel(iso);
+          return (
+            <div className="bw-stat" data-testid="free-cash-note" style={{ gridColumn: "1 / -1" }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>Free to park, next 30 days</div>
+              {fc.state === "free" && (
+                <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 4 }}>
+                  <strong>{inr(fc.amount)}</strong> = lowest balance {inr(fc.balance)} ({dt(fc.lowDate)}){fc.reserved > 0 ? ` − ${inr(fc.reserved)} set aside for planned spends` : ""} − your cushion {inr(fc.cushion)}. Based on your usual spending, not a worst case.
+                </div>
+              )}
+              {fc.state === "below" && (
+                <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 4 }}>
+                  Nothing is free to park. On {dt(fc.lowDate)} your free cash falls to {inr(fc.lowFree)} (balance {inr(fc.balance)}{fc.reserved > 0 ? `, less ${inr(fc.reserved)} set aside` : ""}), {inr(fc.shortBy)} under your {inr(fc.cushion)} cushion.
+                </div>
+              )}
+              {fc.state === "negative" && (
+                <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 4 }}>
+                  Nothing is free to park. Projected cash goes below zero on {dt(fc.firstNegativeDate)} ({inr(fc.balance)}).
+                </div>
+              )}
+              {(() => {
+                const w = freeCashWorking(projection, todayStr, 30, commitments, pendingRepeatIds || new Set());
+                if (!w) return null;
+                const row = (k, label, amt, note) => <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 11.5, marginTop: 2 }}><span>{label}{note ? <span style={{ color: "var(--ink-soft)" }}> {note}</span> : null}</span><span className="bw-amt">{amt < 0 ? "\u2212" : "+"}{inr(Math.abs(amt))}</span></div>;
+                const dts = (a) => a.map((x) => shortDateLabel(x)).join(", ");
+                return (
+                  <>
+                    {w.pending.length > 0 && (
+                      <div data-testid="free-cash-pending" style={{ fontSize: 11.5, color: "var(--ink)", marginTop: 6 }}>
+                        Counted as an outflow, not yet confirmed: {w.pending.map((x) => x.name + " " + inr(-x.amount) + " (" + dts(x.dates) + ")").join("; ")}. We have seen it paid once, so it stays counted until you confirm that it repeats (or tell us it does not).
+                      </div>
+                    )}
+                    <details data-testid="free-cash-working" style={{ marginTop: 6 }}>
+                      <summary style={{ fontSize: 11.5, color: "var(--teal)", cursor: "pointer" }}>Show the working</summary>
+                      <div style={{ marginTop: 4 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, fontWeight: 600 }}><span>Cash on {shortDateLabel(w.start)}</span><span className="bw-amt">{inr(w.startBalance)}</span></div>
+                        {w.outflows.map((x, i) => row("o" + i, x.name, x.amount, "(" + dts(x.dates) + ")" + (x.pending ? " \u00B7 not yet confirmed as repeating" : "")))}
+                        {w.allowance !== 0 && row("al", "Everyday spending the forecast expects", w.allowance)}
+                        {w.planned !== 0 && row("pl", "Planned spends", w.planned)}
+                        {w.inflows.map((x, i) => row("i" + i, x.name, x.amount, "(" + dts(x.dates) + ")"))}
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, fontWeight: 600, marginTop: 4 }}><span>Cash on {shortDateLabel(w.end)}</span><span className="bw-amt">{inr(w.endBalance)}</span></div>
+                        <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>Free to park is the lowest balance in these 30 days, less money set aside for planned spends, less your cushion.</div>
+                      </div>
+                    </details>
+                  </>
+                );
+              })()}
+            </div>
+          );
+        })()}
         {eventSummary && CASH_FLOW_EVENT_BUCKET_ORDER.every((b) => eventSummary[b].inflow === 0 && eventSummary[b].outflow === 0) && (
           <div className="bw-empty" style={{ gridColumn: "1 / -1" }}>No recurring commitments, behavioural allowances, or near-term goals detected yet for this horizon.</div>
         )}
@@ -14515,9 +17101,89 @@ function CashFlowSummaryView({ transactions, accounts, rules, merchantAliases, g
         {insight || "Not enough data yet to generate an insight for this horizon."}
       </div>
 
-      {selectedPerformanceMonth && (
-        <PerformanceAuditDrawer monthData={performance[selectedPerformanceMonth]} accountName={accountName} onClose={() => setSelectedPerformanceMonth(null)} />
-      )}
+    </div>
+  );
+}
+
+/** In / Out / Net for what is listed. A single forecast bucket uses the very function the Summary card uses,
+ *  so the figures cannot differ from the card the person clicked. */
+function EventsTotalsStrip({ inflow, outflow, note }) {
+  const net = inflow - outflow;
+  const cell = { fontFamily: "'IBM Plex Mono', monospace", fontSize: 17, marginTop: 2 };
+  const lab = { fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--ink-soft)" };
+  return (
+    <div data-testid="events-totals" style={{ display: "flex", gap: 28, flexWrap: "wrap", border: "1px solid var(--line)", borderRadius: 6, padding: "10px 14px", background: "var(--card)", marginBottom: 16 }}>
+      <div><div style={lab}>In</div><div style={{ ...cell, color: "var(--teal)" }} data-testid="totals-in">+{inr(inflow)}</div></div>
+      <div><div style={lab}>Out</div><div style={cell} data-testid="totals-out">−{inr(outflow)}</div></div>
+      <div><div style={lab}>Net</div><div style={{ ...cell, color: net >= 0 ? "var(--teal)" : "var(--rust)" }} data-testid="totals-net">{net >= 0 ? "+" : "−"}{inr(Math.abs(net))}</div></div>
+      {note && <div style={{ flexBasis: "100%", fontSize: 11, color: "var(--ink-soft)" }}>{note}</div>}
+    </div>
+  );
+}
+
+/** "All": forecast against actual for one month, by spending group. The totals are the Cash Flow Summary table's own
+ *  numbers (same computeCashFlowPerformance result). A month still in progress compares the whole month's forecast
+ *  with the actuals so far. */
+function EventsCompareView({ perfMonth, monthKey, todayStr, txLabel }) {
+  const cmp = useMemo(() => buildCompare(perfMonth), [perfMonth]);
+  const [open, setOpen] = useState({});
+  const [oneOffOpen, setOneOffOpen] = useState(false);
+  const money = (v) => `${v >= 0 ? "+" : "−"}${inr(Math.abs(v))}`;
+  const dcol = (v) => (v >= 0 ? "var(--teal)" : "var(--rust)");
+  const hasF = perfMonth.hasHistory;
+  const fCell = (v) => (hasF ? money(v) : "—");
+  const dCell = (v) => (hasF ? <span style={{ color: dcol(v) }}>{money(v)}</span> : "—");
+  const soft = { color: "var(--ink-soft)" };
+  const statusWord = { SCHEDULED: "Scheduled", EXPECTED: "Expected", PLANNED: "Planned", PROJECTED: "Projected" };
+  return (
+    <div data-testid="events-compare">
+      <p className="bw-lead" style={{ marginBottom: 12 }}>
+        Forecast, rebuilt from the data before {monthLabel(monthKey)}, against what actually happened. Income and spending through your bank accounts.
+        {monthKey === todayStr.slice(0, 7) ? " This month is still in progress, so Actual is the amount so far." : ""}
+        {!hasF ? " There is no earlier data to rebuild a forecast from, so only Actual is shown." : ""}
+      </p>
+      <div style={{ overflowX: "auto" }}>
+        <table className="bw-table">
+          <thead><tr><th>Spending group</th><th style={{ textAlign: "right" }}>Forecast</th><th style={{ textAlign: "right" }}>Actual</th><th style={{ textAlign: "right" }}>Difference</th></tr></thead>
+          <tbody>
+            {cmp.categories.map((c) => (
+              <React.Fragment key={c.category}>
+                <tr data-testid="compare-category" style={{ fontWeight: 600, background: "rgba(0,0,0,0.03)" }}>
+                  <td>{c.category}</td><td className="bw-amt">{fCell(c.forecast)}</td><td className="bw-amt">{money(c.actual)}</td><td className="bw-amt">{dCell(c.diff)}</td>
+                </tr>
+                {c.rows.map((r) => {
+                  const k = c.category + "|" + r.label;
+                  return (
+                    <React.Fragment key={k}>
+                      <tr data-testid="compare-row" onClick={() => setOpen({ ...open, [k]: !open[k] })} style={{ cursor: "pointer" }}>
+                        <td style={{ paddingLeft: 18 }}>{r.label}</td><td className="bw-amt" style={soft}>{fCell(r.forecast)}</td><td className="bw-amt">{money(r.actual)}</td><td className="bw-amt">{dCell(r.diff)}</td>
+                      </tr>
+                      {open[k] && (
+                        <tr data-testid="compare-detail"><td colSpan={4} style={{ paddingLeft: 18, fontSize: 12 }}>
+                          {r.forecastEvents.length > 0 && <div style={{ marginBottom: 6 }}><div style={soft}>Forecast</div>
+                            {r.forecastEvents.map((e) => <div key={e.id} style={{ display: "flex", justifyContent: "space-between", gap: 10 }}><span>{statusWord[e.status] || e.status} · {eventNaming(e).title}</span><span className="bw-amt">{money(e.direction === "inflow" ? e.amount : -e.amount)}</span></div>)}</div>}
+                          {r.actualEvents.length > 0 && <div><div style={soft}>Actual</div>
+                            {[...r.actualEvents].sort((x, y) => (x.date < y.date ? -1 : 1)).map((e) => <div key={e.id} style={{ display: "flex", justifyContent: "space-between", gap: 10 }}><span>{e.date} · {txLabel(e)}</span><span className="bw-amt">{money(e.direction === "inflow" ? e.amount : -e.amount)}</span></div>)}</div>}
+                        </td></tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </React.Fragment>
+            ))}
+            <tr data-testid="compare-total" style={{ fontWeight: 700 }}>
+              <td>Total</td><td className="bw-amt">{fCell(cmp.totals.forecast)}</td><td className="bw-amt">{money(cmp.totals.actual)}</td><td className="bw-amt">{dCell(cmp.totals.diff)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div style={{ marginTop: 14, fontSize: 12.5 }} data-testid="compare-extra">
+        <div style={{ display: "flex", justifyContent: "space-between", ...soft }}>
+          <span>One-time items (not forecast, not in Actual){perfMonth.oneOff.items.length > 0 && <> · <a href="#" data-testid="compare-oneoff-toggle" style={{ color: "var(--teal)" }} onClick={(e) => { e.preventDefault(); setOneOffOpen(!oneOffOpen); }}>{oneOffOpen ? "Hide" : "See"} {perfMonth.oneOff.items.length}</a></>}</span>
+          <span className="bw-amt">{perfMonth.oneOff.items.length ? money(perfMonth.oneOff.total) : "—"}</span>
+        </div>
+        {oneOffOpen && perfMonth.oneOff.items.map((i, idx) => <div key={idx} data-testid="compare-oneoff-item" style={{ display: "flex", justifyContent: "space-between", gap: 10, paddingLeft: 18, fontSize: 12 }}><span>{i.date} · {i.label}</span><span className="bw-amt">{money(i.signed)}</span></div>)}
+      </div>
     </div>
   );
 }
@@ -14578,9 +17244,11 @@ const EVENT_TYPE_OPTIONS = ["Income", "Expense", "Investment", "Transfer"];
 
 const EVENT_QUICK_FILTERS = [
   { value: "all", label: "All" },
-  { value: "Actual", label: "Actual" },
-  { value: "Future", label: "Future" },
-  { value: "NeedsReview", label: "Needs review" },
+  { value: "ACTUAL", label: "Actual" },
+  { value: "SCHEDULED", label: "Scheduled" },
+  { value: "EXPECTED", label: "Expected" },
+  { value: "PLANNED", label: "Planned" },
+  { value: "PROJECTED", label: "Projected" },
 ];
 
 /** V1 filters per the spec: quick status pills (All/Actual/Future/Needs review) plus
@@ -14605,7 +17273,7 @@ function EventFilterBar({ statusFilter, setStatusFilter, typeFilter, setTypeFilt
           </button>
         ))}
       </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+      {statusFilter !== "all" && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
         <input
           type="text" className="bw-select-inline" style={{ flex: "1 1 220px", padding: "6px 9px" }}
           placeholder="Search description, account, category…" value={search} onChange={(e) => setSearch(e.target.value)}
@@ -14618,7 +17286,7 @@ function EventFilterBar({ statusFilter, setStatusFilter, typeFilter, setTypeFilt
           <option value="all">All accounts</option>
           {accounts.map((a) => <option key={a.id} value={a.id}>{a.nickname}</option>)}
         </select>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -14633,6 +17301,7 @@ function EventRow({ event, accountName, onSelect }) {
   const Icon = isActual ? Check : Circle;
   const isDebtPayment = event.category === "Transfer" && event.subCategory === "Debt Payment";
   const debtLabel = isDebtPayment ? describeDebtPayment(event, accountName) : null;
+  const naming = eventNaming(event);
   return (
     <div
       onClick={() => onSelect(event)}
@@ -14644,15 +17313,16 @@ function EventRow({ event, accountName, onSelect }) {
       <Icon size={13} style={{ color: isActual ? "var(--teal)" : "var(--ink-soft)", flexShrink: 0 }} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {debtLabel ? debtLabel.label : (event.name || "—")}
+          {debtLabel ? debtLabel.label : naming.title}
           {debtLabel && !debtLabel.confirmed && debtLabel.label !== "Debt Payment" && <span className="bw-suggested-badge">guess</span>}
         </div>
+        {!debtLabel && naming.sub && <div data-testid="event-sub" style={{ fontSize: 11, color: "var(--ink-soft)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{naming.sub}</div>}
         <div style={{ fontSize: 10.5, color: "var(--ink-soft)", display: "flex", gap: 6, alignItems: "center", marginTop: 1 }}>
           <span style={{ color: EVENT_STATUS_COLOR[event.status], fontWeight: 600 }}>
             {EVENT_STATUS_PLAIN[event.status] || event.status}
           </span>
           {event.underlyingEvents && <span>· {event.underlyingEvents.length} transaction{event.underlyingEvents.length === 1 ? "" : "s"}</span>}
-          {isProjected && event.occurrencesPerMonth != null && <span>· ~{event.occurrencesPerMonth.toFixed(1)}x/month typically</span>}
+          {isProjected && event.pattern && <span data-testid="stream-pattern">· {streamPatternText(event)}</span>}
           {!event.underlyingEvents && event.accountId && <span>· {accountName(event.accountId)}</span>}
           {!event.underlyingEvents && !isProjected && event.category && <span>· {event.category}</span>}
           {!event.underlyingEvents && !isProjected && event.subCategory2 && <span>· {event.subCategory2}</span>}
@@ -14699,21 +17369,57 @@ function groupEventsForList(events) {
   });
 }
 
+function EventClubRow({ club, accountName, onSelect }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-testid="event-club">
+      <div onClick={() => setOpen(!open)} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 4px", cursor: "pointer", borderBottom: "1px solid var(--line)" }}>
+        <Circle size={13} style={{ color: "var(--ink-soft)", flexShrink: 0 }} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13 }}>{club.title}</div>
+          <div style={{ fontSize: 10.5, color: "var(--ink-soft)", marginTop: 1 }}>
+            {club.items.length} items on this day · <span style={{ color: "var(--teal)" }}>{open ? "Hide details" : "See details"}</span>
+          </div>
+        </div>
+        <div className={`bw-amt ${club.direction === "inflow" ? "credit" : "debit"}`} style={{ flexShrink: 0 }}>
+          {club.direction === "inflow" ? "+" : "−"}{inr(club.amount)}
+        </div>
+      </div>
+      {open && <div style={{ paddingLeft: 20 }}>{club.items.map((e) => <EventRow key={e.id} event={e} accountName={accountName} onSelect={onSelect} />)}</div>}
+    </div>
+  );
+}
+
+function EventSubtotal({ events, testid }) {
+  const s = sumEvents(events);
+  return (
+    <span data-testid={testid} style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11, textTransform: "none", letterSpacing: 0 }}>
+      {s.inflow > 0 && <span style={{ color: "var(--teal)" }}>+{inr(s.inflow)}</span>}{s.inflow > 0 && s.outflow > 0 && " "}
+      {s.outflow > 0 && <span>−{inr(s.outflow)}</span>}
+    </span>
+  );
+}
+
 /** The main operational view - a compact, date-grouped list. This is where review
  *  and reconciliation actually happens, per the spec's own reasoning for defaulting
- *  here over Calendar. */
+ *  here over Calendar. Month and section subtotals; same-day events of one merchant group are clubbed. */
 function EventListView({ events, todayStr, accountName, onSelect }) {
   const groups = useMemo(() => groupEventsForList(events), [events]);
 
   if (events.length === 0) {
     return <div className="bw-empty">No events match the current period and filters.</div>;
   }
+  const sub = { fontSize: 11, color: "var(--ink-soft)", fontFamily: "'IBM Plex Mono', monospace", margin: "8px 0 2px", display: "flex", justifyContent: "space-between" };
 
   return (
     <div>
-      {groups.map((g) => (
+      {groups.map((g) => {
+        const inMonth = [...g.actualSummary, ...g.dateGroups.flatMap((d) => d.events), ...g.monthOnlyRecurring, ...g.projectedSummary];
+        return (
         <div key={g.monthKey} style={{ marginBottom: 22 }}>
-          <div className="bw-section-label" style={{ marginTop: 0 }}>{g.label}</div>
+          <div className="bw-section-label" style={{ marginTop: 0, display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+            <span>{g.label}</span><EventSubtotal events={inMonth} testid="month-subtotal" />
+          </div>
 
           {g.actualSummary.length > 0 && (
             <div style={{ marginBottom: 10 }}>
@@ -14726,25 +17432,28 @@ function EventListView({ events, todayStr, accountName, onSelect }) {
               <div style={{ fontSize: 11, color: "var(--ink-soft)", fontFamily: "'IBM Plex Mono', monospace", margin: "8px 0 2px" }}>
                 {shortDateLabel(date)}{date === todayStr ? " · Today" : ""}
               </div>
-              {dayEvents.map((e) => <EventRow key={e.id} event={e} accountName={accountName} onSelect={onSelect} />)}
+              {clubDayEvents(dayEvents).map((item) => item.club
+                ? <EventClubRow key={item.club.key} club={item.club} accountName={accountName} onSelect={onSelect} />
+                : <EventRow key={item.event.id} event={item.event} accountName={accountName} onSelect={onSelect} />)}
             </div>
           ))}
 
           {g.monthOnlyRecurring.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div style={{ fontSize: 11, color: "var(--ink-soft)", fontFamily: "'IBM Plex Mono', monospace", margin: "8px 0 2px" }}>Sometime this month</div>
+              <div style={sub}><span>Sometime this month</span><EventSubtotal events={g.monthOnlyRecurring} testid="section-subtotal" /></div>
               {g.monthOnlyRecurring.map((e) => <EventRow key={e.id} event={e} accountName={accountName} onSelect={onSelect} />)}
             </div>
           )}
 
           {g.projectedSummary.length > 0 && (
             <div style={{ marginBottom: 10 }}>
-              <div style={{ fontSize: 11, color: "var(--ink-soft)", fontFamily: "'IBM Plex Mono', monospace", margin: "8px 0 2px" }}>Projected (statistical average)</div>
+              <div style={sub}><span>Projected (statistical average)</span><EventSubtotal events={g.projectedSummary} testid="section-subtotal" /></div>
               {g.projectedSummary.map((e) => <EventRow key={e.id} event={e} accountName={accountName} onSelect={onSelect} />)}
             </div>
           )}
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -14876,15 +17585,101 @@ function eventBasisLines(event) {
     lines.push(["Basis", "Behavioural forecast (run rate)"]);
     lines.push(["Based on", `${event.category || "Spending"} pattern${event.name ? ` (${event.name})` : ""}`]);
     if (event.observationMonths) lines.push(["Observation period", `${event.observationMonths} month${event.observationMonths === 1 ? "" : "s"}`]);
-    if (event.typicalOccurrenceAmount != null && event.occurrencesPerMonth != null) {
-      lines.push(["Typical amount when it happens", inr(event.typicalOccurrenceAmount)]);
-      lines.push(["Typical frequency", `~${event.occurrencesPerMonth.toFixed(1)} times/month`]);
+    if (event.pattern) {
+      lines.push(["How often", event.pattern.everyMonth ? "Every month" : "Only some months"]);
+      lines.push(["Pattern", streamPatternText(event)]);
+      if (event.pattern.biggestMonth) lines.push(["Biggest month", `${event.pattern.biggestMonth.month}: ${inr(event.pattern.biggestMonth.amount)} - most of the year's spend; worth checking if it will happen again`]);
     }
     lines.push(["Projected monthly average", inr(event.amount)]);
     if (event.cardChargedAmount) lines.push(["Also charged to a card", `${inr(event.cardChargedAmount)} of this category's typical spend - shown under the card's own payment instead, not counted here too.`]);
     if (event.confidence) lines.push(["Confidence", CONFIDENCE_DISPLAY[event.confidence] || event.confidence]);
   }
   return lines;
+}
+
+/** The audit drawer (backlog 686): everything the app holds about ONE bank transaction, read-only, opened over whatever screen is showing so nobody has to
+ *  leave it. Built from buildTxnAudit (src/inference/txnAudit.js); this only lays it out. Same right-hand panel as the Cash Flow event drawer. */
+const AUDIT_LINK = { background: "none", border: "none", padding: 0, color: "var(--teal)", cursor: "pointer", fontSize: 11, textDecoration: "underline" };
+/** Change the month a loan debit pays for, or say it is not an EMI (backlog 681). A month another debit already pays for cannot be chosen. */
+function TieChange({ tie, current }) {
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState(current);
+  if (!open) return <button type="button" data-testid="audit-emi-change" style={{ ...AUDIT_LINK, fontSize: 12, marginTop: 8 }} onClick={() => { setPick(current); setOpen(true); }}>Change</button>;
+  return (
+    <div style={{ marginTop: 8 }} data-testid="audit-emi-changer">
+      <select data-testid="audit-emi-select" value={pick} onChange={(e) => setPick(e.target.value)} style={{ fontSize: 12.5, padding: "4px 6px", maxWidth: "100%" }}>
+        <option value="">Not an EMI</option>
+        {tie.choices.map((c) => <option key={c.period} value={c.period} disabled={!!c.takenBy}>{c.dueDate ? "due " + fmtDay(c.dueDate) : c.label} · {inr(c.emi)}{c.takenBy ? " (another payment is tied to it)" : ""}</option>)}
+      </select>
+      <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+        <button type="button" className="bw-btn small" data-testid="audit-emi-save" disabled={pick === current} onClick={() => { tie.onChange(pick); setOpen(false); }}>Save</button>
+        <button type="button" className="bw-btn ghost small" data-testid="audit-emi-cancel" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+/** "16 Dec 2026, 9:40 pm" from the moment a change was recorded. */
+function auditMoment(at) {
+  const d = new Date(at); if (!at || isNaN(d.getTime())) return String(at || "");
+  return d.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+}
+
+function TransactionAuditDrawer({ audit, onClose, tie }) {
+  const a = audit, label = { fontSize: 11, color: "var(--ink-soft)", textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 3 };
+  const Section = ({ title, children, testid }) => <div data-testid={testid} style={{ marginBottom: 16 }}><div style={label}>{title}</div><div style={{ fontSize: 13, lineHeight: 1.5 }}>{children}</div></div>;
+  const filed = [a.filed.category, a.filed.subCategory].filter(Boolean).join(" › ");
+  const extra = [a.filed.group, a.filed.necessity, a.filed.frequencyClass].filter(Boolean).join(" · ");
+  return (
+    <div data-testid="audit-drawer" onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(33,38,43,0.35)", zIndex: 70, display: "flex", justifyContent: "flex-end" }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: "min(420px, 100%)", background: "var(--card)", height: "100%", overflowY: "auto", padding: 22, boxShadow: "-4px 0 16px rgba(0,0,0,0.12)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
+          <div>
+            <div style={{ fontFamily: "'Fraunces', serif", fontSize: 18, fontWeight: 600 }}>{a.readAs || "Transaction"}</div>
+            <div data-testid="audit-amount" style={{ fontSize: 13, color: "var(--ink-soft)" }}>{a.direction === "credit" ? "+" : "−"}{inr(a.amount)} · {a.date} · {a.account}</div>
+          </div>
+          <button type="button" aria-label="Close" data-testid="audit-close" onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--ink-soft)" }}><X size={16} /></button>
+        </div>
+        <Section title="As the bank printed it" testid="audit-printed"><span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 11.5, wordBreak: "break-word" }}>{a.printed || "—"}</span></Section>
+        <Section title="Read as" testid="audit-read">
+          {a.readAs || "—"}{a.counterpartyType === "person" ? " (a person)" : ""}
+          {a.matchKey && <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>Match key: <b style={{ color: "var(--ink)", fontWeight: 600 }}>{a.matchKey}</b></div>}
+          {a.remark && <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>Remark: <b style={{ color: "var(--ink)", fontWeight: 600 }}>{a.remark}</b></div>}
+        </Section>
+        <Section title="Filed as" testid="audit-filed">{filed || "Not filed yet"}{extra && <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>{extra}</div>}</Section>
+        {a.how && <Section title="Who filed it" testid="audit-how"><b style={{ fontWeight: 600 }} data-testid="audit-how-by">{a.how.text}</b>{a.how.detail && <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>{a.how.detail}</div>}</Section>}
+        <Section title="History" testid="audit-history">
+          {a.history && a.history.length ? a.history.map((h, i) => (
+            <div key={i} data-testid="audit-history-entry" style={{ marginBottom: 8 }}>
+              <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>{auditMoment(h.at)} · {h.by === "you" ? "by you" : h.by === "rule" ? (h.ruleName ? "by your rule \u201C" + h.ruleName + "\u201D" : "by a rule that no longer exists") : "by the app's own reading"}</div>
+              {h.lines.map((l, j) => <div key={j} style={{ fontSize: 13 }}>{l.label}: {l.from || "empty"} <span style={{ color: "var(--ink-soft)" }}>&rarr;</span> <b style={{ fontWeight: 600 }}>{l.to || "empty"}</b></div>)}
+            </div>
+          )) : <span style={{ color: "var(--ink-soft)" }} data-testid="audit-history-none">No change recorded. The app keeps a record of every change to how a transaction is filed from now on.</span>}
+        </Section>
+        {a.loan && <Section title="Loan" testid="audit-loan">{a.loan.name}</Section>}
+        {a.emi && a.emi.answered === "not an EMI" && <Section title="EMI" testid="audit-emi">You said this is not an EMI.{tie && <TieChange tie={tie} current="" />}</Section>}
+        {a.emi && a.emi.answered === "tied" && (
+          <Section title="EMI" testid="audit-emi">
+            <div data-testid="audit-emi-month" style={{ fontWeight: 600 }}>Pays for {a.emi.label} on the schedule</div>
+            {a.emi.row ? (
+              <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", columnGap: 12, rowGap: 2, marginTop: 4, fontSize: 12.5 }}>
+                <span style={{ color: "var(--ink-soft)" }}>EMI</span><b style={{ fontWeight: 600 }}>{inr(a.emi.row.emi)}</b>
+                <span style={{ color: "var(--ink-soft)" }}>Principal</span><b style={{ fontWeight: 600 }}>{inr(a.emi.row.principal)}</b>
+                <span style={{ color: "var(--ink-soft)" }}>Interest</span><b style={{ fontWeight: 600 }}>{inr(a.emi.row.interest)}</b>
+                <span style={{ color: "var(--ink-soft)" }}>Balance after</span><b style={{ fontWeight: 600 }}>{inr(a.emi.row.closingBalance)}</b>
+              </div>
+            ) : <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>The schedule no longer has that month.</div>}
+            <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 6 }}>
+              {a.emi.row && a.emi.row.dueDate ? "This EMI is due on " + fmtDay(a.emi.row.dueDate) + "." : "This schedule prints no due date for this EMI."} The debit pays the oldest unpaid EMI close to its date.
+            </div>
+            {tie && <TieChange tie={tie} current={a.emi.period} />}
+          </Section>
+        )}
+        {a.source && <Section title="Came from" testid="audit-source">{a.source.fileName || "an upload"}{a.source.periodStart && a.source.periodEnd ? <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>covers {a.source.periodStart} to {a.source.periodEnd}</div> : null}</Section>}
+        <div style={{ fontSize: 11.5, color: "var(--ink-soft)", borderTop: "1px solid var(--line)", paddingTop: 10 }}>{tie ? "Read-only, except the month a loan payment pays for. " : "Read-only. "}To change how this is filed, use Review.</div>
+      </div>
+    </div>
+  );
 }
 
 /** Event Detail - a drawer explaining one event: what it is, why it's here, its cash
@@ -15047,10 +17842,10 @@ function DetailField({ label, value }) {
  *  happening. initialPeriod/initialStatusFilter let Summary's drill-down land here
  *  with the same horizon and status already applied, rather than forcing the person
  *  to reconfigure context they already set. */
-function CashFlowEventsView({ transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, cashBuffer, initialPeriod, initialStatusFilter, onConsumedInitialFilter }) {
+function CashFlowEventsView({ transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, cashBuffer, yearlyAnswers, initialPeriod, initialStatusFilter, initialMonth, onConsumedInitialFilter, onBack }) {
   const [period, setPeriod] = useState(initialPeriod || "thisMonth");
   const [viewMode, setViewMode] = useState("list"); // "list" | "calendar"
-  const [statusFilter, setStatusFilter] = useState(initialStatusFilter || "all"); // all | Actual | Future | NeedsReview | one of EVENT_STATUS_ORDER
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter || "all"); // "all" (forecast vs actual for one month) or one of EVENT_STATUS_ORDER
   const [typeFilter, setTypeFilter] = useState("all");
   const [accountFilter, setAccountFilter] = useState("all");
   const [search, setSearch] = useState("");
@@ -15066,21 +17861,25 @@ function CashFlowEventsView({ transactions, accounts, rules, merchantAliases, go
 
   const todayStr = new Date().toISOString().slice(0, 10);
   const currentMonthKey = todayStr.slice(0, 7);
+  const [compareMonth, setCompareMonth] = useState(initialMonth || currentMonthKey);
+  const compareKeys = useMemo(() => { const k = trailingMonthKeys(currentMonthKey, 6); return k.includes(compareMonth) ? k : [compareMonth, ...k]; }, [currentMonthKey, compareMonth]);
   const { startDateStr, endDateStr } = useMemo(() => resolveEventPeriod(period, todayStr), [period, todayStr]);
 
   const bankAccounts = useMemo(() => accounts.filter((a) => a.type === "bank"), [accounts]);
   const commitments = useMemo(() => computeRecurringCommitments(transactions, accounts, rules, merchantAliases), [transactions, accounts, rules, merchantAliases]);
-  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases), [transactions, merchantAliases]);
-  const forecastStreams = useMemo(() => computeForecastStreams(transactions, accounts, commitments, merchantAliases, currentMonthKey), [transactions, accounts, commitments, merchantAliases, currentMonthKey]);
-  const actualCashState = useMemo(() => computeAggregateCashBalance(bankAccounts, transactions, todayStr), [bankAccounts, transactions, todayStr]);
+  const amountBehaviors = useMemo(() => computeAmountBehaviors(transactions, merchantAliases, accounts), [transactions, merchantAliases, accounts]);
+  const forecastStreams = useMemo(() => computeForecastStreams(transactions, accounts, commitments, merchantAliases, currentMonthKey, yearlyAnswers || {}), [transactions, accounts, commitments, merchantAliases, currentMonthKey, yearlyAnswers]);
+  // Version 2 step V4 (backlog 404): same starting balance as Home's cash tile, read from the model.
+  const cashModel = useMemo(() => modelFromAppState({ accounts, transactions: transactions || [], holdingSnapshots: [], otherInvestments: [], debtSchedules: [] }).store, [accounts, transactions]);
+  const actualCashState = useMemo(() => cashOn(cashModel, modelSelectors, todayStr).value, [cashModel, todayStr]);
 
   // The projection must cover through the period's own end, which may extend
   // further than any horizon Summary happens to be showing right now.
   const horizonMonths = useMemo(() => Math.max(1, monthsBetweenKeys(todayStr.slice(0, 7), endDateStr.slice(0, 7)) + 1), [todayStr, endDateStr]);
   const projection = useMemo(() => {
     if (actualCashState === null) return null;
-    return computeCashProjection(actualCashState, todayStr, horizonMonths, { commitments, amountBehaviors, forecastStreams, accounts, cashBuffer });
-  }, [actualCashState, todayStr, horizonMonths, commitments, amountBehaviors, forecastStreams, accounts, cashBuffer]);
+    return computeCashProjection(actualCashState, todayStr, horizonMonths, { commitments, amountBehaviors, forecastStreams, accounts, cashBuffer, plannedSpends: computePlannedSpends(goals, holdingSnapshots, accounts, transactions) });
+  }, [actualCashState, todayStr, horizonMonths, commitments, amountBehaviors, forecastStreams, accounts, cashBuffer, goals, holdingSnapshots, transactions]);
 
   const allEvents = useMemo(() => {
     if (!projection) return [];
@@ -15095,33 +17894,58 @@ function CashFlowEventsView({ transactions, accounts, rules, merchantAliases, go
   const filteredEvents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allEvents.filter((e) => {
-      if (statusFilter === "Actual" && e.status !== "ACTUAL") return false;
-      if (statusFilter === "Future" && e.status === "ACTUAL") return false;
-      if (statusFilter === "NeedsReview" && !(e.status === "EXPECTED" || (e.status === "PROJECTED"))) return false;
       if (EVENT_STATUS_ORDER.includes(statusFilter) && e.status !== statusFilter) return false;
       if (typeFilter !== "all" && e.category !== typeFilter) return false;
       if (accountFilter !== "all" && e.accountId !== accountFilter) return false;
       if (q) {
-        const hay = [e.name, accountName(e.accountId), e.category, e.subCategory, e.status].filter(Boolean).join(" ").toLowerCase();
+        const hay = [e.name, e.merchantGroup, accountName(e.accountId), e.category, e.subCategory, e.status].filter(Boolean).join(" ").toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [allEvents, statusFilter, typeFilter, accountFilter, search, accounts]);
 
+  const isAll = statusFilter === "all";
+  const perf = useMemo(
+    () => (isAll ? computeCashFlowPerformance(transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, [compareMonth], yearlyAnswers || {}) : null),
+    [isAll, transactions, accounts, rules, merchantAliases, goals, holdingSnapshots, compareMonth, yearlyAnswers]
+  );
+  const txById = useMemo(() => { const m = {}; transactions.forEach((t) => { m[t.id] = t; }); return m; }, [transactions]);
+  const txLabel = (e) => { const t = txById[e.transactionId]; return (t && (t.merchant || t.description)) || e.name || "—"; };
+
+  const statusLabel = (EVENT_QUICK_FILTERS.find((f) => f.value === statusFilter) || {}).label || "Events";
+  const periodLabel = (EVENT_PERIOD_OPTIONS.find((p) => p.value === period) || {}).label || "";
+  const title = isAll ? `Forecast vs actual · ${monthLabel(compareMonth)}` : `${statusLabel} · ${periodLabel}`;
+  const strip = useMemo(() => {
+    if (isAll) return null;
+    if (statusFilter !== "ACTUAL" && EVENT_STATUS_ORDER.includes(statusFilter)) {
+      const b = computeCashFlowEventSummary(filteredEvents)[statusFilter];
+      return { inflow: b.inflow, outflow: b.outflow, note: statusFilter === "PLANNED" ? "Same as the Summary card: a goal's redemption is netted against its expense." : null };
+    }
+    const sm = sumEvents(filteredEvents);
+    return { inflow: sm.inflow, outflow: sm.outflow, note: null };
+  }, [isAll, statusFilter, filteredEvents]);
+
   return (
     <div>
+      {onBack && <button className="bw-btn ghost small" data-testid="events-back" onClick={onBack} style={{ marginBottom: 10 }}>← Cash Flow Summary</button>}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
-        <h2 className="bw-h2" style={{ margin: 0 }}>Cash Flow Events</h2>
-        <select className="bw-select-inline" value={period} onChange={(e) => setPeriod(e.target.value)}>
-          {EVENT_PERIOD_OPTIONS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-        </select>
+        <h2 className="bw-h2" style={{ margin: 0 }} data-testid="events-title">{title}</h2>
+        {isAll ? (
+          <select className="bw-select-inline" data-testid="events-month" value={compareMonth} onChange={(e) => setCompareMonth(e.target.value)}>
+            {compareKeys.map((mk) => <option key={mk} value={mk}>{monthLabel(mk)}</option>)}
+          </select>
+        ) : (
+          <select className="bw-select-inline" value={period} onChange={(e) => setPeriod(e.target.value)}>
+            {EVENT_PERIOD_OPTIONS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+          </select>
+        )}
       </div>
 
-      <div className="bw-tabs" style={{ marginBottom: 16 }}>
+      {!isAll && <div className="bw-tabs" style={{ marginBottom: 16 }}>
         <button className={`bw-tab ${viewMode === "list" ? "active" : ""}`} onClick={() => setViewMode("list")}><ListChecks size={13} /> List</button>
         <button className={`bw-tab ${viewMode === "calendar" ? "active" : ""}`} onClick={() => setViewMode("calendar")}><PieIcon size={13} /> Calendar</button>
-      </div>
+      </div>}
 
       <EventFilterBar
         statusFilter={statusFilter} setStatusFilter={setStatusFilter}
@@ -15131,8 +17955,11 @@ function CashFlowEventsView({ transactions, accounts, rules, merchantAliases, go
         accounts={accounts}
       />
 
+      {strip && <EventsTotalsStrip inflow={strip.inflow} outflow={strip.outflow} note={strip.note} />}
 
-      {viewMode === "list" ? (
+      {isAll ? (
+        <EventsCompareView perfMonth={perf[compareMonth]} monthKey={compareMonth} todayStr={todayStr} txLabel={txLabel} />
+      ) : viewMode === "list" ? (
         <EventListView events={filteredEvents} todayStr={todayStr} accountName={accountName} onSelect={setSelectedEvent} />
       ) : (
         <EventCalendarView events={filteredEvents} startDateStr={startDateStr} endDateStr={endDateStr} todayStr={todayStr} selectedDay={selectedDay} setSelectedDay={setSelectedDay} onSelect={setSelectedEvent} accountName={accountName} />
@@ -15258,24 +18085,19 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
   }, [isCurrentMonthView, bankAccounts, transactions, todayStr]);
 
   const monthEndStr = `${viewYear}-${String(viewMonth).padStart(2, "0")}-${String(new Date(viewYear, viewMonth, 0).getDate()).padStart(2, "0")}`;
-  const dailyDiscretionary = useMemo(() => {
-    const medianMonthly = computeMedianMonthlyDiscretionary(transactions, viewYear, viewMonth);
-    const daysInMonth = new Date(viewYear, viewMonth, 0).getDate();
-    const daysRemaining = Math.max(1, daysInMonth - Number(todayStr.slice(8, 10)));
-    return medianMonthly / daysRemaining;
-  }, [transactions, viewYear, viewMonth, todayStr]);
+  const dailyIrregular = useMemo(() => computeDailyIrregularEstimate(transactions, viewYear, viewMonth, todayStr), [transactions, viewYear, viewMonth, todayStr]);
 
   const projectedDaily = useMemo(() => {
     if (todaysBalance === null) return [];
-    return computeProjectedDailyBalances(todaysBalance, todayStr, monthEndStr, monthEvents, dailyDiscretionary);
-  }, [todaysBalance, todayStr, monthEndStr, monthEvents, dailyDiscretionary]);
+    return computeProjectedDailyBalances(todaysBalance, todayStr, monthEndStr, monthEvents, dailyIrregular);
+  }, [todaysBalance, todayStr, monthEndStr, monthEvents, dailyIrregular]);
 
   const projectedMonthEndBalance = projectedDaily.length > 0 ? projectedDaily[projectedDaily.length - 1].balance : null;
   const projectedMinimumBalance = projectedDaily.length > 0 ? Math.min(...projectedDaily.map((p) => p.balance)) : null;
 
   // Safe to Spend = today's real balance, minus every known committed outflow still
   // ahead this month (EMI/SIP/Fixed/etc. that haven't happened yet), minus the buffer
-  // - deliberately excludes discretionary spend, since that's the very thing this
+  // - deliberately excludes Irregular spend, since that's the very thing this
   // number exists to answer "how much room is left for."
   const upcomingCommittedOutflows = monthEvents
     .filter((e) => e.date >= todayStr && e.kind !== "actual" && e.direction === "debit")
@@ -15314,9 +18136,10 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
   const seeBreakdown = useMemo(() => {
     const monthKey = `${viewYear}-${String(viewMonth).padStart(2, "0")}`;
     const buckets = {
-      income: 0, redemption: 0, investments: 0, loans: 0,
-      fixedExpenses: 0, ccPayments: 0, discretionaryHousehold: 0, discretionaryPersonal: 0,
+      income: 0, redemption: 0, investments: 0, loans: 0, ccPayments: 0,
     };
+    // V5.3e step 5d (backlog 593): Expense rows by line (Necessary / Lifestyle / Not set, then Recurring / Irregular / One-Time).
+    const expenseLines = {};
     // "Debt Payment" now covers both a loan EMI/lumpsum payment and a credit card
     // payment - the linked account's own type is what tells them apart, since they
     // no longer have separate subCategory values. An unlinked Debt Payment (no
@@ -15330,13 +18153,14 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
       else if (t.category === "Investment" && t.subCategory === "Add") buckets.investments += amt;
       else if (t.category === "Transfer" && t.subCategory === "Debt Payment" && linkedAccount?.type === "creditCard") buckets.ccPayments += amt;
       else if (t.category === "Transfer" && t.subCategory === "Debt Payment") buckets.loans += amt;
-      else if (t.category === "Expense" && t.frequencyClass === "Recurring") buckets.fixedExpenses += amt;
-      else if (t.category === "Expense" && t.frequencyClass !== "Recurring" && t.subCategory === "Household") buckets.discretionaryHousehold += amt;
-      else if (t.category === "Expense" && t.frequencyClass !== "Recurring" && t.subCategory === "Personal") buckets.discretionaryPersonal += amt;
+      else if (t.category === "Expense") {
+        const lineKey = expenseLineKey(t.frequencyClass, effectiveNecessityOf(t));
+        expenseLines[lineKey] = (expenseLines[lineKey] || 0) + amt;
+      }
     });
     const totalInflow = buckets.income + buckets.redemption;
-    const totalOutflow = buckets.investments + buckets.loans + buckets.fixedExpenses + buckets.ccPayments + buckets.discretionaryHousehold + buckets.discretionaryPersonal;
-    return { ...buckets, totalInflow, totalOutflow, net: totalInflow - totalOutflow };
+    const totalOutflow = buckets.investments + buckets.loans + buckets.ccPayments + EXPENSE_LINE_KEYS.reduce((sum, k) => sum + (expenseLines[k] || 0), 0);
+    return { ...buckets, expenseLines, totalInflow, totalOutflow, net: totalInflow - totalOutflow };
   }, [transactions, accounts, viewYear, viewMonth]);
 
   const totalInflows = seeBreakdown.totalInflow;
@@ -15631,10 +18455,8 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
             { label: "Investment redemptions", value: seeBreakdown.redemption },
             { label: "Investments (SIP + Lumpsum)", value: seeBreakdown.investments },
             { label: "Loans (EMI)", value: seeBreakdown.loans },
-            { label: "Fixed expenses", value: seeBreakdown.fixedExpenses },
             { label: "Credit card payments", value: seeBreakdown.ccPayments },
-            { label: "Discretionary — Household", value: seeBreakdown.discretionaryHousehold },
-            { label: "Discretionary — Personal", value: seeBreakdown.discretionaryPersonal },
+            ...EXPENSE_LINE_KEYS.filter((k) => Math.round(seeBreakdown.expenseLines[k] || 0) !== 0).map((k) => ({ label: expenseLineLabel(k), value: seeBreakdown.expenseLines[k] })),
           ].map((row) => (
             <div key={row.label} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
               <span style={{ color: "var(--ink-soft)" }}>{row.label}</span>
@@ -15664,11 +18486,11 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
           <>
             <div style={{ fontWeight: 600, fontSize: 13, margin: "14px 0 2px" }}>Forecast cash balance</div>
             <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "0 0 8px" }}>
-              Includes an estimated {inr(dailyDiscretionary)}/day for typical discretionary spending (median of
-              recent months, spread evenly) — hover any day to see committed vs. discretionary separately.
+              Includes an estimated {inr(dailyIrregular)}/day for typical Irregular spending (median of recent months, less what
+              you have already spent this month, spread over the remaining days) — hover any day to see committed vs. Irregular separately.
             </p>
             <ResponsiveContainer width="100%" height={200}>
-              <LineChart data={projectedDaily.map((p) => ({ day: p.date.slice(8, 10), balance: p.balance, committedDelta: p.committedDelta, discretionaryApplied: p.discretionaryApplied, events: p.events }))}>
+              <LineChart data={projectedDaily.map((p) => ({ day: p.date.slice(8, 10), balance: p.balance, committedDelta: p.committedDelta, irregularApplied: p.irregularApplied, events: p.events }))}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" />
                 <XAxis dataKey="day" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`} />
@@ -15684,10 +18506,10 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
                             {e.name}{e.kind === "overdue" ? " (overdue)" : ""}: {e.direction === "credit" ? "+" : "−"}{inr(e.amount)}
                           </div>
                         ))}
-                        {p.discretionaryApplied > 0 && (
-                          <div style={{ color: "var(--ochre)", fontStyle: "italic" }}>Discretionary (estimated): −{inr(p.discretionaryApplied)}</div>
+                        {p.irregularApplied > 0 && (
+                          <div style={{ color: "var(--ochre)", fontStyle: "italic" }}>Irregular spending (estimated): −{inr(p.irregularApplied)}</div>
                         )}
-                        {p.events.length === 0 && p.discretionaryApplied === 0 && (
+                        {p.events.length === 0 && p.irregularApplied === 0 && (
                           <div style={{ color: "var(--ink-soft)" }}>No known activity</div>
                         )}
                       </div>
@@ -15776,17 +18598,45 @@ function CashFlowCalendarView({ transactions, accounts, rules, cashBuffer, setCa
  *  otherInvestments) through today, each resolved via computeNetWorthAsOfDate at that
  *  month's end date (or today, for the still-in-progress current month). Clicking any
  *  asset/liability row navigates to the pillar screen that owns that figure. */
-function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSchedules, onGoToView }) {
+function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSchedules, transactions, onGoToView, model }) {
   const summary = useMemo(
-    () => computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules),
-    [accounts, holdingSnapshots, otherInvestments, debtSchedules]
+    () => computeNetWorthSummary(accounts, holdingSnapshots, otherInvestments, debtSchedules, model),
+    [accounts, holdingSnapshots, otherInvestments, debtSchedules, model]
   );
 
+  // Version 2 step V4: the model layer reads the same data and reports how current
+  // each figure is. The totals above still come from the version 1 path; this adds
+  // the dates they stand on, which nothing showed before.
+  const asOf = useMemo(() => {
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const { store } = modelFromAppState({ accounts, transactions: transactions || [], holdingSnapshots, otherInvestments: rollFdEntries(accounts, otherInvestments, today), debtSchedules });
+      return asOfSummary(store, modelSelectors, today);
+    } catch {
+      return null; // the panel is extra information, never a reason for the screen to fail
+    }
+  }, [accounts, transactions, holdingSnapshots, otherInvestments, debtSchedules]);
+
   const hasAnyData = summary.totalAssets > 0 || summary.totalLiabilities > 0;
+  const eps = useMemo(() => epsNote(accounts, otherInvestments), [accounts, otherInvestments]); // the EPF pension balance: a note, never in the total (backlog 656)
+  // Lump sums the person has noted from the bank that no loan summary has confirmed yet (backlog 704): a note, never in the total.
+  // Part-payments the person confirmed that the loan figures above already include, provisionally (731): said on the screen, never silent.
+  const provisionalLoanNotes = useMemo(() => {
+    const out = [], day = new Date().toISOString().slice(0, 10);
+    if (!model) return out;
+    accounts.filter((a) => a.type === "debt").forEach((a) => { const sm = modelSelectors.loanSummary(model, a.id, day); if (sm && sm.provisional) sm.provisional.forEach((p) => out.push({ ...p, name: a.nickname || a.institution || "loan" })); });
+    return out;
+  }, [model, accounts]);
+  const pendingLoanNotes = useMemo(() => {
+    const out = [], day = new Date().toISOString().slice(0, 10);
+    if (!model) return out;
+    accounts.filter((a) => a.type === "debt").forEach((a) => { const sm = modelSelectors.loanSummary(model, a.id, day); if (sm && sm.pending) sm.pending.forEach((p) => out.push({ ...p, name: a.nickname || a.institution || "loan" })); });
+    return out;
+  }, [model, accounts]);
 
   // Monthly trend — earliest data point across every source, then one point per month
   // using the month's end date as the cutoff (or today, for the current month, since it
-  // hasn't ended yet). Debt uses computeDebtSummary's own point-in-time support directly.
+  // hasn't ended yet). Debt is read from the model's schedule rows at that date.
   const todayStr = new Date().toISOString().slice(0, 10);
   const trendMonths = useMemo(() => {
     const allDates = [];
@@ -15806,14 +18656,18 @@ function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSc
     return months;
   }, [accounts, holdingSnapshots, otherInvestments, todayStr]);
 
+  const loanStoreForTrend = useMemo(
+    () => carryLoanAnchors(modelFromAppState({ accounts, transactions: [], holdingSnapshots: [], otherInvestments: [], debtSchedules }).store, model),
+    [accounts, debtSchedules, model]
+  );
   const trendData = useMemo(() => trendMonths.map((mk) => {
     const [y, m] = mk.split("-").map(Number);
     const lastDay = new Date(y, m, 0).getDate();
     const monthEnd = `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
     const cutoff = monthEnd > todayStr ? todayStr : monthEnd;
-    const asOf = computeNetWorthAsOfDate(accounts, holdingSnapshots, otherInvestments, debtSchedules, cutoff);
+    const asOf = computeNetWorthAsOfDate(accounts, holdingSnapshots, otherInvestments, debtSchedules, cutoff, loanStoreForTrend);
     return { month: monthLabel(mk), netWorth: asOf.netWorth };
-  }), [trendMonths, accounts, holdingSnapshots, otherInvestments, debtSchedules, todayStr]);
+  }), [trendMonths, accounts, holdingSnapshots, otherInvestments, debtSchedules, todayStr, loanStoreForTrend]);
 
   if (!hasAnyData) {
     return (
@@ -15849,6 +18703,23 @@ function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSc
           <HeroStat label="Total Liabilities (what you owe)" value={summary.totalLiabilities} color="var(--rust)" />
         </div>
       </div>
+      {eps && (
+        <p data-testid="eps-note" style={{ fontSize: 12, color: "var(--ink-soft)", margin: "8px 0 0" }}>
+          Not counted above: {inr(eps.total)} in your EPF pension (EPS) balance{eps.accounts > 1 ? " across " + eps.accounts + " accounts" : ""}. It pays a monthly pension from age 60 and cannot be withdrawn as a lump sum.
+        </p>
+      )}
+
+      {provisionalLoanNotes.length > 0 && (
+        <p data-testid="provisional-loan-note" style={{ fontSize: 12, color: "var(--ink-soft)", margin: "8px 0 0" }}>
+          Provisional: the loan figures above include {provisionalLoanNotes.map((p) => p.kind === "disbursement" ? `${inr(p.amount)} received from the lender on ${p.name} on ${loanDayWords(p.effectiveDate)} (an additional disbursement)` : `${inr(p.amount)} paid toward ${p.name} on ${loanDayWords(p.effectiveDate)} (a part-payment)`).join("; ")}, which you confirmed. A newer loan summary replaces {provisionalLoanNotes.length === 1 ? "it" : "them"} with the lender's own figure; you can undo {provisionalLoanNotes.length === 1 ? "it" : "them"} on the Debt screen.
+        </p>
+      )}
+
+      {pendingLoanNotes.length > 0 && (
+        <p data-testid="pending-loan-note" style={{ fontSize: 12, color: "var(--ink-soft)", margin: "8px 0 0" }}>
+          Not counted above yet: {pendingLoanNotes.map((p) => `${inr(p.amount)} ${p.kind === "prepayment" ? "paid toward" : "received from the lender on"} ${p.name} on ${loanDayWords(p.effectiveDate)}`).join("; ")}. {pendingLoanNotes.length === 1 ? "It is" : "They are"} not in the outstanding until a newer loan summary confirms {pendingLoanNotes.length === 1 ? "it" : "them"}.
+        </p>
+      )}
 
       <div className="bw-grid2">
         <div>
@@ -15896,6 +18767,8 @@ function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSc
         </div>
       </div>
 
+      <AsOfPanel summary={asOf} onGoToUpload={() => onGoToView("upload")} />
+
       {trendData.length > 1 && (
         <>
           <div className="bw-section-label">Net worth over time</div>
@@ -15931,6 +18804,198 @@ function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSc
 /* read time" philosophy as Investments and Goals.                         */
 /* ---------------------------------------------------------------------- */
 
+/** One loan's months, collapsed until asked for (backlog 686, absorbs 684). Each month says whether a bank debit pays for it; a paid or waiting month opens that
+ *  debit in the audit drawer. A month is "no debit" only where the bank's statements cover the month the debit would land in; otherwise it is "not checked", because a
+ *  missing statement is not a missed payment. Built by buildLoanScheduleList (src/inference/txnAudit.js). */
+/** What the app decided about one loan's dates, said plainly so nothing is hidden (backlog 731, the person's standing rule of 8 Dec): the due day and where it came
+ *  from, how the debits sit against it, and a request for a newer loan summary when the pattern has changed. Built by dueInfo and dueReading (src/inference/loanDue.js). */
+function LoanDueReading({ info, part }) {
+  const isAsk = (l) => l.id === "newer-summary" || l.id === "emi-changed";
+  const lines = dueReading(info).filter((l) => (part === "asks" ? isAsk(l) : part === "notes" ? !isAsk(l) : true)); // backlog 750: the asks stay on the card; the readings move into "How this was worked out"
+  if (!lines.length) return null;
+  return (
+    <div style={{ marginTop: 12, fontSize: 12 }} data-testid={part === "asks" ? "loan-due-asks" : "loan-due-reading"}>
+      {lines.map((l) => <div key={l.id} data-testid={"loan-due-" + l.id} style={{ marginTop: 3, ...(l.id === "newer-summary" || l.id === "emi-changed" ? { padding: "8px 10px", border: "1px solid var(--ochre)", borderRadius: 6 } : { color: "var(--ink-soft)" }) }}>{l.text}</div>)}
+    </div>
+  );
+}
+
+/** One loan's rows, collapsed until asked for (backlog 686, absorbs 684). Each says whether a bank debit pays for it; a paid or waiting row opens that debit in the audit
+ *  drawer. A row is "no debit" only where the bank's statements cover the month the debit would land in; otherwise it is "not checked", because a missing statement is
+ *  not a missed payment. Built by buildLoanScheduleList (src/inference/txnAudit.js). */
+function LoanMonthList({ list, onOpenAudit }) {
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
+  if (!list || !list.months.length) return null;
+  const thisMonth = new Date().toISOString().slice(0, 7);
+  const paid = list.months.filter((m) => m.status === "paid").length;
+  const visible = all ? list.months : list.months.filter((m) => m.period <= thisMonth);
+  const hidden = list.months.length - visible.length;
+  const say = (m) => {
+    if (m.status === "paid") return <button type="button" data-testid="loanmonth-open" style={AUDIT_LINK} onClick={() => onOpenAudit && onOpenAudit(m.txn.id)}>Paid {fmtDay(m.txn.date)} · {fmtRupees(m.txn.amount)} &rsaquo;</button>;
+    if (m.status === "to confirm") return <button type="button" data-testid="loanmonth-open" style={AUDIT_LINK} onClick={() => onOpenAudit && onOpenAudit(m.txn.id)}>Debit on {fmtDay(m.txn.date)} looks like this EMI, not confirmed yet &rsaquo;</button>;
+    if (m.status === "due") return <span style={{ color: "var(--ink-soft)" }}>{m.dueDate ? "Not yet taken" : "Due in " + monthName(m.debitMonth)}</span>;
+    if (m.status === "no debit") return <span style={{ color: "var(--rust)" }}>No debit found</span>;
+    if (m.status === "not checked") return <span style={{ color: "var(--ink-soft)" }} title={m.why}>Not checked ({m.why})</span>;
+    return <span style={{ color: "var(--ink-soft)" }}>Not yet</span>;
+  };
+  return (
+    <div style={{ marginTop: 12 }} data-testid="loanmonths">
+      <button type="button" data-testid="loanmonths-toggle" style={{ ...AUDIT_LINK, fontSize: 12 }} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide the months" : `Month by month (${paid} paid)`}
+      </button>
+      {open && (
+        <div style={{ marginTop: 8, fontSize: 12 }}>
+          {visible.map((m) => (
+            <div key={m.period} data-testid="loanmonth" data-status={m.status} style={{ display: "grid", gridTemplateColumns: "120px 90px 1fr", gap: 8, padding: "4px 0", borderBottom: "1px solid var(--line)", alignItems: "baseline", opacity: m.status === "future" ? 0.6 : 1 }}>
+              <span>{m.dueDate ? "Due " + fmtDay(m.dueDate) : m.label}</span><span style={{ textAlign: "right" }}>{inr(m.emi)}</span><span>{say(m)}</span>
+            </div>
+          ))}
+          {hidden > 0 && <button type="button" data-testid="loanmonths-all" style={{ ...AUDIT_LINK, fontSize: 12, marginTop: 6 }} onClick={() => setAll(true)}>Show the {hidden} later month{hidden === 1 ? "" : "s"}</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Backlog 718: the schedule to the end for a loan known from a loan account summary. A button works it out and opens it; the same button closes it.
+ *  It is read from the plan the model already derives and nothing is stored. Months up to this month are worked out from the summary (no lender's page is held for them); later months are projected. */
+function LoanFullSchedule({ model, accountId, todayStr }) {
+  const [open, setOpen] = useState(false);
+  const sched = useMemo(() => (open ? fullScheduleOf(modelSelectors.loanPlan(model, accountId, { onOrBefore: todayStr }), todayStr) : null), [open, model, accountId, todayStr]);
+  const cell = { textAlign: "right", padding: "3px 6px", whiteSpace: "nowrap" };
+  return (
+    <div style={{ marginTop: 12 }} data-testid={"loan-fullschedule-" + accountId}>
+      <button type="button" data-testid="loan-fullschedule-toggle" style={{ ...AUDIT_LINK, fontSize: 12 }} onClick={() => setOpen((o) => !o)}>
+        {open ? "Hide the full schedule" : "Show the full schedule to the end"}
+      </button>
+      {open && sched && !sched.ok && (
+        <div data-testid="loan-fullschedule-none" style={{ marginTop: 8, fontSize: 12, color: "var(--ink-soft)" }}>
+          A schedule cannot be worked out from this summary{sched.missing.length ? `: it did not give the ${sched.missing.join(" or ")}` : ""}.
+        </div>
+      )}
+      {open && sched && sched.ok && (
+        <div style={{ marginTop: 8, fontSize: 12 }}>
+          <div data-testid="loan-fullschedule-note" style={{ color: "var(--ink-soft)", marginBottom: 8 }}>
+            Projected from the lender's summary of {loanDayWords(sched.anchorDate)} at {sched.rate}% with an EMI of {inr(sched.emi)}. It is a plan, not the lender's own schedule: the lender's figures can differ by rounding, and a rate change, part-payment or new EMI only reaches it through a newer summary.
+          </div>
+          <div data-testid="loan-fullschedule-totals" style={{ display: "flex", flexWrap: "wrap", gap: "4px 18px", marginBottom: 8 }}>
+            <span>Ends {sched.payoffPeriod ? monthName(sched.payoffPeriod) : "(not within the plan)"}</span>
+            <span>{sched.aheadCount} EMI{sched.aheadCount === 1 ? "" : "s"} still to come</span>
+            <span>Interest still to pay {inr(sched.interestToPay)}</span>
+            <span>Principal still to pay {inr(sched.principalToPay)}</span>
+          </div>
+          {sched.warnings.map((w, i) => <div key={i} style={{ color: "var(--rust)", marginBottom: 6 }}>{w}</div>)}
+          <div style={{ maxHeight: 340, overflow: "auto", border: "1px solid var(--line)", borderRadius: 6 }}>
+            <table data-testid="loan-fullschedule-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead>
+                <tr style={{ position: "sticky", top: 0, background: "var(--card)" }}>
+                  <th style={{ ...cell, textAlign: "left" }}>Month</th><th style={cell}>EMI</th><th style={cell}>Interest</th><th style={cell}>Principal</th><th style={cell}>Balance after</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sched.rows.map((r) => (
+                  <tr key={r.period} data-testid="loan-fullschedule-row" data-when={r.when} style={{ borderTop: "1px solid var(--line)", opacity: r.when === "worked" ? 0.7 : 1 }}>
+                    <td style={{ ...cell, textAlign: "left" }}>{monthName(r.period)}{r.notes.length > 0 && <span style={{ color: "var(--ink-soft)" }}> · {r.notes.join(", ")}</span>}{r.when === "worked" && <span style={{ color: "var(--ink-soft)" }}> · worked out</span>}</td>
+                    <td style={cell}>{inr(r.emi)}</td><td style={cell}>{inr(r.interest)}</td><td style={cell}>{inr(r.principal)}</td><td style={cell}>{inr(r.closing)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The loans side by side when there are several (backlog 750): one row each, a tap opens that loan's card below. Each figure is what the card shows. */
+function LoanTable({ views, openIds, onToggle }) {
+  const cell = { textAlign: "right", padding: "6px 8px", whiteSpace: "nowrap" };
+  const th = { ...cell, fontWeight: 500, color: "var(--ink-soft)" };
+  return (
+    <div data-testid="loan-table" style={{ overflowX: "auto", marginBottom: 14, border: "1px solid var(--line)", borderRadius: 8, background: "var(--card)" }}>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+        <thead><tr><th style={{ ...th, textAlign: "left" }}>Loan</th><th style={th}>Still owed</th><th style={th}>Rate</th><th style={th}>EMI</th><th style={th}>Next EMI</th><th style={th}>Last EMI</th><th style={{ ...th, textAlign: "left" }}>Documents</th></tr></thead>
+        <tbody>
+          {views.map((v) => {
+            const open = openIds.includes(v.account.id), s = v.summary;
+            const rate = (v.terms.find((x) => x.key === "rate") || {}).value;
+            return (
+              <tr key={v.account.id} data-testid={"loan-table-row-" + v.account.id} style={{ borderTop: "1px solid var(--line)" }}>
+                <td style={{ ...cell, textAlign: "left" }}>
+                  <button type="button" data-testid={"loan-table-open-" + v.account.id} aria-expanded={open} style={{ ...AUDIT_LINK, fontSize: 12 }} onClick={() => onToggle(v.account.id)}>{open ? "▾" : "▸"} {v.account.nickname}</button>
+                  <div style={{ fontSize: 10.5, color: "var(--ink-soft)" }}>{v.account.institution}</div>
+                </td>
+                <td style={cell}>{inr(s.currentOutstanding)}</td>
+                <td style={cell}>{!rate || rate === "—" ? "—" : rate.replace(" a year", "")}</td>
+                <td style={cell}>{s.loanComplete ? "—" : inr(s.nextEmiAmount)}</td>
+                <td style={cell}>{s.loanComplete ? "—" : v.nextRow && v.nextRow.dueDate ? loanDayWords(v.nextRow.dueDate) : monthYear(s.nextEmiPeriod)}</td>
+                <td style={cell}>{s.loanComplete ? "Paid off" : v.lastPeriod ? monthYear(v.lastPeriod) : "—"}</td>
+                <td style={{ ...cell, textAlign: "left", color: "var(--ink-soft)" }}>{s.source === "anchor" ? "Summary of " + loanDayWords(s.anchorDate) : "Imported schedule"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The key terms of one loan in a single strip (backlog 750): each term says whether the lender printed it or the app worked it out, so the person can tell the two apart at a glance. */
+function LoanKeyTerms({ id, terms }) {
+  return (
+    <div data-testid={"loan-terms-" + id} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 8, marginTop: 12 }}>
+      {terms.map((k) => (
+        <div key={k.key} data-testid={"loan-term-" + k.key} style={{ border: "1px solid var(--line)", borderRadius: 6, padding: "8px 10px", minWidth: 0 }}>
+          <div style={{ fontSize: 10.5, color: "var(--ink-soft)" }}>{k.label}</div>
+          <div style={{ fontSize: 13.5, fontWeight: 600, marginTop: 2 }}>{k.value}</div>
+          <div style={{ fontSize: 10, color: "var(--ink-soft)", marginTop: 2 }}>{k.tag}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The schedule on the card (backlog 750): the last few months before the next unpaid EMI and the next few from it, each with EMI, principal, interest, the balance after it and where it stands.
+ *  A paid month opens the bank debit that paid it. Principal, interest and balance are worked out from the plan, and the line under the table says so. The months before and after the window are
+ *  one tap away in the "Full schedule" area below. */
+function LoanCardSchedule({ id, list, onOpenAudit, hasAnchor }) {
+  if (!list || !list.months.length) return null;
+  const w = scheduleWindow(list.months);
+  const cell = { textAlign: "right", padding: "4px 6px", whiteSpace: "nowrap" };
+  const status = (m) => {
+    if (m.status === "paid") return <button type="button" data-testid="loancard-open" style={AUDIT_LINK} onClick={() => onOpenAudit && onOpenAudit(m.txn.id)}>Paid {loanDayWords(m.txn.date)} &rsaquo;</button>;
+    if (m.status === "to confirm") return <button type="button" data-testid="loancard-open" style={AUDIT_LINK} onClick={() => onOpenAudit && onOpenAudit(m.txn.id)}>Debit on {loanDayWords(m.txn.date)}, not confirmed &rsaquo;</button>;
+    if (m.status === "due") return <span>Due</span>;
+    if (m.status === "future") return <span style={{ color: "var(--ink-soft)" }}>Upcoming</span>;
+    if (m.status === "no debit") return <span style={{ color: "var(--rust)" }}>No payment seen yet</span>;
+    return <span style={{ color: "var(--ink-soft)" }} title={m.why}>Not checked</span>;
+  };
+  const row = (m) => (
+    <tr key={m.period} data-testid="loancard-row" data-status={m.status} style={{ borderTop: "1px solid var(--line)", opacity: m.status === "future" ? 0.75 : 1 }}>
+      <td style={{ ...cell, textAlign: "left" }}>{m.dueDate ? loanDayWords(m.dueDate) : monthYear(m.period)}</td>
+      <td style={cell}>{inr(m.emi)}</td><td style={cell}>{m.principal != null ? inr(m.principal) : "—"}</td><td style={cell}>{m.interest != null ? inr(m.interest) : "—"}</td>
+      <td style={cell}>{m.closingBalance != null ? inr(m.closingBalance) : "—"}</td><td style={{ ...cell, textAlign: "left" }}>{status(m)}</td>
+    </tr>
+  );
+  return (
+    <div style={{ marginTop: 14 }} data-testid={"loan-card-schedule-" + id}>
+      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Payment schedule</div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+          <thead><tr style={{ color: "var(--ink-soft)" }}><th style={{ ...cell, textAlign: "left", fontWeight: 500 }}>Due</th><th style={{ ...cell, fontWeight: 500 }}>EMI</th><th style={{ ...cell, fontWeight: 500 }}>Principal</th><th style={{ ...cell, fontWeight: 500 }}>Interest</th><th style={{ ...cell, fontWeight: 500 }}>Balance after</th><th style={{ ...cell, textAlign: "left", fontWeight: 500 }}>Status</th></tr></thead>
+          <tbody>{w.behind.map(row)}{w.ahead.map(row)}</tbody>
+        </table>
+      </div>
+      <div data-testid={"loan-card-schedule-note-" + id} style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 6 }}>
+        {hasAnchor ? "Principal, interest and balance are worked out from your lender's summary, a month at a time." : "Principal, interest and balance are as printed in the imported schedule."}
+        {w.hiddenBefore > 0 || w.hiddenAfter > 0 ? ` ${w.hiddenBefore > 0 ? w.hiddenBefore + " earlier" : ""}${w.hiddenBefore > 0 && w.hiddenAfter > 0 ? " and " : ""}${w.hiddenAfter > 0 ? w.hiddenAfter + " later" : ""} month${w.hiddenBefore + w.hiddenAfter === 1 ? "" : "s"} in the full schedule below.` : ""}
+      </div>
+    </div>
+  );
+}
+
 /** The Debt pillar screen - both loans and credit cards, each resolved through a
  *  deliberately different path: loans via computeDebtSummary (fully schedule-derived
  *  - principal/interest split, next EMI, loan completion), credit cards via plain
@@ -15940,7 +19005,8 @@ function NetWorthOverview({ accounts, holdingSnapshots, otherInvestments, debtSc
  *  cards show full schedule-derived detail (payoff progress bar, restructure history
  *  via multiple schedules, continuity-gap warnings); a card gets a simpler card with
  *  just its current outstanding. */
-function DebtOverview({ accounts, debtSchedules, onGoToUpload }) {
+function DebtOverview({ onUndoLumpAdjustment, onOpenDebtControl, tieSchedules, accounts, debtSchedules, onGoToUpload, transactions, coverageOf, onOpenAudit, model, onOpenUpload, debtSeen, onDismissSeen }) {
+  const [openLoans, setOpenLoans] = useState([]); // with several loans, the cards the person has opened from the table (backlog 750); one loan is always open
   const debtAccounts = useMemo(() => accounts.filter((a) => a.type === "debt"), [accounts]);
   const ccAccounts = useMemo(() => accounts.filter((a) => a.type === "creditCard"), [accounts]);
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -15948,58 +19014,119 @@ function DebtOverview({ accounts, debtSchedules, onGoToUpload }) {
   const accountSummaries = useMemo(() => {
     return debtAccounts.map((acct) => {
       const schedules = debtSchedules.filter((s) => s.accountId === acct.id);
-      if (schedules.length === 0) return null;
-      const summary = computeDebtSummary(schedules, todayStr);
+      if (schedules.length === 0 && !modelSelectors.loanAnchor(model, acct.id, todayStr)) return null; // a loan known only from a loan account summary is shown too (backlog 702)
+      const summary = debtSummaryOf(model, schedules, acct.id, todayStr);
       if (!summary.hasData) return null;
       const allEntries = schedules.flatMap((s) => s.entries || []);
       const continuityGaps = checkDebtScheduleContinuity(Object.values(mergeDebtEntries(schedules)));
-      return { account: acct, summary, scheduleCount: schedules.length, continuityGaps };
+      // Backlog 720: a summary that did not print the principal and interest repaid before it: worked out when it can be done with confidence, said plainly when not.
+      const past = summary.source === "anchor" ? pastFiguresOf({ anchor: modelSelectors.loanAnchor(model, acct.id, todayStr), transactions, accountId: acct.id }) : null;
+      const cumP = summary.cumulativePrincipalPaid + (past ? past.add.principal : 0), cumI = summary.cumulativeInterestPaid + (past ? past.add.interest : 0);
+      const lastPeriod = summary.planEnd || Object.keys(mergeDebtEntries(schedules)).sort().pop() || null; // the month of the loan's last EMI (backlog 750)
+      return { account: acct, summary, scheduleCount: schedules.length, continuityGaps, past, cumP, cumI, lastPeriod };
     }).filter(Boolean);
-  }, [debtAccounts, debtSchedules, todayStr]);
+  }, [debtAccounts, debtSchedules, todayStr, model, transactions]);
 
   // Credit cards resolve outstanding from lastKnownBalance directly - no amortization
   // schedule exists for a card, so this is deliberately a separate, lighter path
   // rather than forcing CC through computeDebtSummary's schedule-derived fields.
+  //
+  // Version 2 step V4 (backlog 404): each card's outstanding is now read from the
+  // model's dated readings, the same answer Net Worth gives for that card. A card with
+  // no dated reading falls back to its stored balance, as before, and a closed card is
+  // still listed here exactly as it always was (this screen never filtered on status).
   const ccSummaries = useMemo(() => {
-    return ccAccounts
-      .filter((a) => a.lastKnownBalance !== null && a.lastKnownBalance !== undefined)
-      .map((a) => ({ account: a, outstanding: a.lastKnownBalance }));
-  }, [ccAccounts]);
+    const { store } = modelFromAppState({ accounts, transactions: [], holdingSnapshots: [], otherInvestments: [], debtSchedules: [] });
+    return ccAccounts.map((a) => {
+      const b = store.accounts[a.id] ? modelSelectors.balanceOn(store, a.id, todayStr) : null;
+      const v = b && b.value != null ? b.value : (typeof a.lastKnownBalance === "number" ? a.lastKnownBalance : null);
+      return v === null ? null : { account: a, outstanding: v };
+    }).filter(Boolean);
+  }, [ccAccounts, accounts, todayStr]);
 
   const loanOutstanding = accountSummaries.reduce((s, a) => s + a.summary.currentOutstanding, 0);
   const ccOutstanding = ccSummaries.reduce((s, a) => s + a.outstanding, 0);
   const totalOutstanding = loanOutstanding + ccOutstanding;
-  const totalPrincipalPaid = accountSummaries.reduce((s, a) => s + a.summary.cumulativePrincipalPaid, 0);
-  const totalInterestPaid = accountSummaries.reduce((s, a) => s + a.summary.cumulativeInterestPaid, 0);
+  const top = debtTopOf(accountSummaries.map((x) => ({ owed: x.summary.currentOutstanding, emi: x.summary.loanComplete ? null : x.summary.nextEmiAmount, lastPeriod: x.summary.loanComplete ? null : x.lastPeriod })));
+
+  // 746, 757 (10 Dec): the Debt screen has no upload of its own. A debt payment seen in the bank with no account behind it is shown here (what is known, what is not, and the one
+  // button to the Upload screen, which reads the document); documents already on file are shown on each loan with the same button.
+  const seenCards = (debtSeen || []).length > 0 ? (
+    <div data-testid="debt-seen">
+      {(debtSeen || []).map((d) => (
+        <div key={d.id} data-testid={"debt-seen-" + d.id} style={{ border: "1px solid var(--ochre)", borderRadius: 8, padding: "12px 14px", marginBottom: 14, background: "var(--card)" }}>
+          <div style={{ fontFamily: "'Fraunces', serif", fontSize: 15, fontWeight: 600 }}>A debt payment seen in your bank</div>
+          <div data-testid={"debt-seen-line-" + d.id} style={{ fontSize: 13, marginTop: 4 }}>{d.words}</div>
+          <div style={{ fontSize: 12, color: "var(--ink-soft)", marginTop: 4 }}>Not known yet: how much is still owed, the rate and when it ends. These come from the lender's loan summary (for a card, from its statement). Nothing here is a loan account until a document is added.</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            <button className="bw-btn small" data-testid={"debt-seen-add-" + d.id} onClick={() => onOpenUpload && onOpenUpload({})}><Upload size={12} /> Add the loan summary or the card's statement</button>
+            {onDismissSeen && <button className="bw-btn ghost small" data-testid={"debt-seen-dismiss-" + d.id} onClick={() => onDismissSeen(d.id)}>Not a debt payment</button>}
+          </div>
+        </div>
+      ))}
+    </div>
+  ) : null;
 
   if (accountSummaries.length === 0 && ccSummaries.length === 0) {
     return (
+      <div>
+      {seenCards}
       <div className="bw-empty">
         No debt imported yet.{" "}
-        <button className="bw-btn small" style={{ marginLeft: 8 }} onClick={onGoToUpload}>
-          <Upload size={12} /> Import a loan schedule or credit card statement
+        <button className="bw-btn small" data-testid="debt-empty-add" style={{ marginLeft: 8 }} onClick={() => (onOpenUpload ? onOpenUpload({}) : onGoToUpload())}>
+          <Upload size={12} /> Add a loan summary, a loan schedule or a credit card statement
         </button>
+      </div>
       </div>
     );
   }
+
+  // One read of each loan for the screen (backlog 750): its plan, its months (the schedule list, then the plan's later months) and its key terms, used by the table and by the card.
+  const loanViews = accountSummaries.map((x) => {
+    const { account, summary, scheduleCount, past } = x;
+    const pastNote = past ? pastFiguresNote(past, loanDayWords(summary.anchorDate)) : null;
+    const anchor = model && summary.source === "anchor" ? modelSelectors.loanAnchor(model, account.id, todayStr) : null;
+    const lp = anchor ? modelSelectors.loanPlan(model, account.id, { onOrBefore: todayStr }) : null;
+    const list = scheduleCount > 0 || summary.source === "anchor" ? buildLoanScheduleList({ schedules: tieSchedules || debtSchedules, transactions, accountId: account.id, today: todayStr, coverageOf, anchor }) : null;
+    const cardList = list ? { ...list, months: extendMonths(list.months, lp && lp.plan && !lp.plan.error ? lp.plan.rows : []) } : null; // the plan's later months, so the card can show the next six and count what is left
+    const terms = keyTermsOf({ terms: anchor ? anchor.terms : null, rate: summary.source === "anchor" ? summary.rate : null, emi: lp && typeof lp.emi === "number" ? lp.emi : typeof summary.nextEmiAmount === "number" ? summary.nextEmiAmount : null, due: list ? list.due : null, months: cardList ? cardList.months : [], planEnd: summary.planEnd || null, money: inr });
+    const nextRow = cardList ? cardList.months.find((m) => m.period === summary.nextEmiPeriod) : null;
+    const statements = model ? loanStatementsOf(model, account.id) : [];
+    const prov = summary.source === "anchor" && summary.provisional ? summary.provisional : [];
+    return { ...x, pastNote, anchor, lp, list, cardList, terms, nextRow, statements, prov };
+  });
 
   return (
     <div>
       <ZoneHeader icon={TrendingDown} title="Overview" subtitle="What you owe, what you've paid down, and what's coming next" />
 
+      {seenCards}
+      {accountSummaries.length === 0 && (
+        <div data-testid="debt-documents-general" style={{ fontSize: 12.5, color: "var(--ink-soft)", marginBottom: 14 }}>
+          A loan is added with its loan summary. <button className="bw-btn small" data-testid="debt-add-documents" onClick={() => onOpenUpload && onOpenUpload({})}><Upload size={12} /> Add or update documents</button>
+        </div>
+      )}
+
       <div className="bw-waterfall-card" style={{ marginBottom: 22 }}>
         <div className="bw-waterfall" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
           <HeroStat label="Total still owed" value={totalOutstanding} color="var(--rust)"
             hint={ccOutstanding > 0 ? `${inr(loanOutstanding)} loans + ${inr(ccOutstanding)} credit cards` : null} />
-          <HeroStat label="Loan amount repaid to date" value={totalPrincipalPaid} color="var(--teal)" hint="Loans only" />
-          <HeroStat label="Interest paid to date" value={totalInterestPaid} color="var(--ink)" hint="Cost of borrowing - loans only" />
+          <HeroStat label="EMIs each month" value={top.emiPerMonth} color="var(--ink)" hint={top.emiCount > 0 ? `${top.emiCount} loan${top.emiCount === 1 ? "" : "s"}, what leaves your bank each month` : "no EMI known yet"} />
+          <div className="bw-wf-node" data-testid="debt-free-by">
+            <div className="bw-wf-node-label">Debt-free by</div>
+            <div className="bw-wf-node-value" style={{ color: "var(--teal)" }}>{top.debtFreeBy ? monthYear(top.debtFreeBy) : "—"}</div>
+            <div style={{ fontSize: 10.5, color: "var(--ink-soft)", marginTop: 2 }}>{top.debtFreeBy ? `the last EMI of ${top.debtFreeLoans === 1 ? "your loan" : "your latest loan"}, at today's plan${ccSummaries.length > 0 ? "; credit cards not included" : ""}` : "no loan says when it ends yet"}</div>
+          </div>
         </div>
       </div>
 
+      {loanViews.length > 1 && <LoanTable views={loanViews} openIds={openLoans} onToggle={(id) => setOpenLoans((o) => (o.includes(id) ? o.filter((x) => x !== id) : o.concat(id)))} />}
+
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        {accountSummaries.map(({ account, summary, scheduleCount, continuityGaps }) => {
-          const originalPrincipal = summary.cumulativePrincipalPaid + summary.currentOutstanding;
-          const pctPaidOff = originalPrincipal > 0 ? Math.min(100, (summary.cumulativePrincipalPaid / originalPrincipal) * 100) : 0;
+        {loanViews.filter((v) => loanViews.length === 1 || openLoans.includes(v.account.id)).map(({ account, summary, scheduleCount, continuityGaps, cumP, cumI, lastPeriod, pastNote, list, cardList, terms, nextRow, statements, prov }) => {
+          const originalPrincipal = cumP + summary.currentOutstanding;
+          const pctPaidOff = originalPrincipal > 0 ? Math.min(100, (cumP / originalPrincipal) * 100) : 0;
+          const chip = { fontSize: 11, padding: "2px 9px", border: "1px solid var(--line)", borderRadius: 12, color: "var(--ink-soft)", background: "var(--paper)" };
           return (
             <div key={account.id} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 16, background: "var(--card)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
@@ -16023,16 +19150,58 @@ function DebtOverview({ accounts, debtSchedules, onGoToUpload }) {
               </div>
 
               <div className="bw-summary-row">
-                <Stat label="Still owed" value={inr(summary.currentOutstanding)} color="var(--rust)" hint={`as of ${summary.asOfPeriod}`} />
-                <Stat label="Loan amount repaid" value={inr(summary.cumulativePrincipalPaid)} color="var(--teal)" />
-                <Stat label="Interest paid" labelInfo="The cost of borrowing." value={inr(summary.cumulativeInterestPaid)} color="var(--ink)" />
+                <Stat label="Still owed" value={inr(summary.currentOutstanding)} color="var(--rust)" hint={summary.estimated ? `worked out for ${monthYear(summary.asOfPeriod)}` : `as of ${monthYear(summary.asOfPeriod)}`} />
+                <Stat label="Loan amount repaid" value={inr(cumP)} color="var(--teal)" />
+                <Stat label="Interest paid" labelInfo="The cost of borrowing." value={inr(cumI)} color="var(--ink)" />
                 <Stat
                   label={summary.loanComplete ? "Loan complete" : "Next EMI"}
                   value={summary.loanComplete ? "—" : inr(summary.nextEmiAmount)}
                   color="var(--ink)"
-                  hint={summary.loanComplete ? null : summary.nextEmiPeriod}
+                  hint={summary.loanComplete ? null : nextRow && nextRow.dueDate ? loanDayWords(nextRow.dueDate) : monthYear(summary.nextEmiPeriod)}
                 />
               </div>
+
+              <LoanKeyTerms id={account.id} terms={terms} />
+
+              <div data-testid={"loan-chips-" + account.id} style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
+                {summary.source === "anchor" && <span data-testid={"loan-chip-summary-" + account.id} style={chip}>Loan summary of {loanDayWords(summary.anchorDate)} ({summary.anchorState === "confirmed" ? "confirmed by you" : summary.anchorState === "derived" ? "worked out from its figures" : "as printed"}){(() => { const days = Math.round((new Date(todayStr) - new Date(summary.anchorDate)) / 86400000); return Number.isFinite(days) && days >= 0 ? " \u00b7 " + days + " day" + (days === 1 ? "" : "s") + " old" : ""; })()}</span>}
+                {statements.length > 0 && <span data-testid={"loan-chip-statement-" + account.id} style={chip}>Statement to {loanDayWords(statements[0].periodTo)}</span>}
+                {summary.source === "anchor" && summary.estimated && <span data-testid={"loan-chip-worked-" + account.id} style={chip}>Months since then worked out to {monthYear(todayStr.slice(0, 7))}</span>}
+                {onOpenUpload && <button className="bw-btn ghost small" data-testid={"loan-add-docs-" + account.id} onClick={() => onOpenUpload({ loanId: account.id })}><Upload size={12} /> Add or update documents</button>}
+              </div>
+
+              {prov.length > 0 && (
+                <div data-testid={"loan-provisional-" + account.id} style={{ fontSize: 11.5, color: "var(--ink)", marginTop: 8, padding: "6px 10px", border: "1px dashed var(--line)", borderRadius: 6 }}>
+                  <div>Provisional: counted because you confirmed {prov.length === 1 ? "it" : "them"}. The outstanding above, the interest after {prov.length === 1 ? "it" : "them"} (worked out at the last known rate{summary.rate != null ? `, ${summary.rate}%` : ""}) and your net worth include {prov.length === 1 ? "it" : "them"}. Your lender's next loan summary replaces this with its own figure: share one to confirm {prov.length === 1 ? "it" : "them"}.</div>
+                  {prov.map((p) => (
+                    <div key={p.id} data-testid={"loan-provisional-item-" + p.id} style={{ marginTop: 4 }}>
+                      {p.kind === "disbursement" ? `${inr(p.amount)} received from the lender on ${loanDayWords(p.effectiveDate)}, as an additional disbursement` : `${inr(p.amount)} paid on ${loanDayWords(p.effectiveDate)}, as a part-payment`}.
+                      {onUndoLumpAdjustment && <> <button className="bw-btn small" data-testid={"loan-provisional-undo-" + p.id} onClick={() => onUndoLumpAdjustment(p.id)}>Undo</button></>}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {summary.source === "anchor" && summary.pending && summary.pending.length > 0 && (
+                <div data-testid={"loan-pending-" + account.id} style={{ fontSize: 11.5, color: "var(--ink)", marginTop: 8, padding: "6px 10px", border: "1px solid var(--line)", borderRadius: 6 }}>
+                  {summary.pending.map((p) => `${inr(p.amount)} ${p.kind === "prepayment" ? "paid" : "received from the lender"} on ${loanDayWords(p.effectiveDate)}`).join("; ")}, not yet in the outstanding. Share your latest loan summary to bring {summary.pending.length === 1 ? "it" : "them"} in.
+                </div>
+              )}
+
+              {summary.source === "anchor" && model && (() => { const d = laterDocDisagrees(model, account.id); return d ? <div data-testid={"loan-doc-disagrees-" + account.id} style={{ fontSize: 12, marginTop: 12, padding: "8px 10px", border: "1px solid var(--ochre)", borderRadius: 6 }}>{laterDocWords(d)}</div> : null; })()}
+
+              {list && <LoanDueReading info={list.due} part="asks" />}
+              {(() => { const n = autoTiedOf(transactions, account.id).length; return n > 0 ? <div data-testid={"loan-autotie-" + account.id} style={{ fontSize: 12, marginTop: 8, color: "var(--ink-soft)" }}>{n} EMI debit{n === 1 ? " was" : "s were"} tied to the schedule automatically. {onOpenDebtControl ? <button type="button" data-testid={"loan-autotie-open-" + account.id} style={AUDIT_LINK} onClick={onOpenDebtControl}>See them in Debt Control</button> : null}</div> : null; })()}
+
+              <LoanCardSchedule id={account.id} list={cardList} onOpenAudit={onOpenAudit} hasAnchor={summary.source === "anchor"} />
+
+              {(onOpenAudit && list) || summary.source === "anchor" ? (
+                <details data-testid={"loan-full-" + account.id} style={{ marginTop: 10 }}>
+                  <summary style={{ fontSize: 12, cursor: "pointer", color: "var(--teal)" }}>Full schedule{lastPeriod ? ` to ${monthYear(lastPeriod)}` : ""}{cardList ? ` (${cardList.months.length} months)` : ""}</summary>
+                  {onOpenAudit && list && <LoanMonthList list={list} onOpenAudit={onOpenAudit} />}
+                  {summary.source === "anchor" && <LoanFullSchedule model={model} accountId={account.id} todayStr={todayStr} />}
+                </details>
+              ) : null}
 
               {continuityGaps.length > 0 && (
                 <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 11.5, padding: "8px 10px", marginTop: 12, border: "1px solid var(--rust)", borderRadius: 6 }}>
@@ -16040,6 +19209,19 @@ function DebtOverview({ accounts, debtSchedules, onGoToUpload }) {
                   <span>{continuityGaps.length} period{continuityGaps.length === 1 ? "" : "s"} don't connect cleanly — one period's closing balance doesn't match the next period's opening balance. Worth re-checking the imported schedule.</span>
                 </div>
               )}
+
+              <details data-testid={"loan-how-" + account.id} style={{ marginTop: 12 }}>
+                <summary style={{ fontSize: 12, cursor: "pointer", color: "var(--teal)" }}>How this was worked out</summary>
+                {summary.source === "anchor" && (
+                  <div data-testid={"loan-anchor-line-" + account.id} style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 8 }}>
+                    From the lender's loan account summary of {loanDayWords(summary.anchorDate)} ({summary.anchorState === "confirmed" ? "confirmed by you" : summary.anchorState === "derived" ? "worked out from the figures it printed" : "as printed"}){summary.estimated ? `; since then each month is worked out at ${summary.rate}% on the EMI it printed, not read from a statement` : ""}.
+                  </div>
+                )}
+                {pastNote && <div data-testid={"loan-past-note-" + account.id} style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 6 }}>{pastNote}</div>}
+                {model && (() => { const w = printedTotalsWords(printedTotalsOf(model, account.id), { money: inr, day: loanDayWords }); return w ? <div data-testid={"loan-printed-totals-" + account.id} style={{ fontSize: 12, marginTop: 8, padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 6 }}>{w}</div> : null; })()}
+                {list && <LoanDueReading info={list.due} part="notes" />}
+                {summary.source === "anchor" && <div data-testid={"loan-basis-" + account.id} style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 6 }}>Assumed, not read from your documents: each month's interest is worked out as the opening balance × the rate ÷ 12 (monthly rest). A lender that charges on the actual days will differ a little. Whatever your lender prints always wins over this.</div>}
+              </details>
             </div>
           );
         })}
@@ -16067,6 +19249,94 @@ function DebtOverview({ accounts, debtSchedules, onGoToUpload }) {
 /* both would blur two different kinds of check into one misleading one.  */
 /* ---------------------------------------------------------------------- */
 
+/** The EMI confirmation, in Review (731 step 8): "Are these your <loan> EMIs?" with what each debit would pay for, and Yes or No. Once a loan's pattern is learned, the ordinary ones are tied
+ *  without asking (the Debt screen says so, with an Undo) and only the exceptions arrive here. Same cards and answers as the Home deck used to ask (backlog 679). */
+/** One loan's month-by-month check against the bank, in Debt Control (backlog 682, 749). Each schedule month is paired with the debit tied to it and every difference is named:
+ *  a month no debit pays, a debit that is not the month's EMI, a debit waiting to be tied, a month that cannot be checked yet. The debits that fit no month are listed with the
+ *  reason. Debits that fit are tied automatically (749); this block says so, why, and offers the Undo. What the person decides here: tie a waiting debit, or say it is not an EMI. */
+function LoanReconBlock({ id, transactions, setTransactions, tieSchedules, coverageOf, model, today, onOpenAudit, showToast }) {
+  const anchor = model ? modelSelectors.loanAnchor(model, id, today) : null;
+  const rec = useMemo(() => {
+    const list = buildLoanScheduleList({ schedules: tieSchedules || [], transactions, accountId: id, today, coverageOf, anchor });
+    // 757: a linked debit from before the loan's first summary has no schedule month to be checked against: it is set apart quietly below, not flagged.
+    const firsts = model ? (modelSelectors.loanAnchors(model, id) || []).map((a) => a.asOfDate).filter(Boolean).sort() : [];
+    return reconcileLoan({ months: list.months, transactions, schedules: tieSchedules || [], accountId: id, beforeDate: firsts[0] || null, fmt: { money: inr, day: loanDayWords, month: monthName } });
+  }, [tieSchedules, transactions, id, today, coverageOf, anchor, model]);
+  const autoNote = autoTieWords(transactions, id, { money: inr, day: loanDayWords });
+  const shown = rec.rows.filter((r) => r.status !== "future"), upcoming = rec.rows.length - shown.length;
+  const c = rec.counts;
+  const tie = (txnId, period) => setTransactions(answerLoanEmiCard(transactions, { txnIds: [txnId], periods: [period] }, EMI_YES));
+  const notEmi = (txnId) => setTransactions(answerLoanEmiCard(transactions, { txnIds: [txnId], periods: [""] }, EMI_NO));
+  const undo = () => { setTransactions(undoAutoTies(transactions, id)); if (showToast) showToast("Undone: those debits are now marked as not an EMI, and automatic ties are off for this loan. Debt Control lists them below; open a debit's details to tie it again."); };
+  const flagColor = (f) => (f === "differs" || f === "missing" ? "var(--rust)" : f === "pending" ? "var(--ochre)" : "var(--ink-soft)");
+  const parts = [c.tied + " month" + (c.tied === 1 ? "" : "s") + " tied"];
+  if (c.differs) parts.push(c.differs + " with another amount");
+  if (c.missing) parts.push(c.missing + " with no debit");
+  if (c.pending) parts.push(c.pending + " waiting to be tied");
+  if (c.extras) parts.push(c.extras + " debit" + (c.extras === 1 ? "" : "s") + " that fit no month");
+  if (c.unchecked) parts.push(c.unchecked + " that cannot be checked yet");
+  const link = (txnId) => onOpenAudit && <button type="button" data-testid={"debtctl-open-" + txnId} style={AUDIT_LINK} onClick={() => onOpenAudit(txnId)}>Open details</button>;
+  if (!rec.rows.length && !rec.extras.length && !rec.notEmi.length && !rec.before.length && !autoNote) return null;
+  return (
+    <div data-testid={"debtctl-recon-" + id} style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--line)" }}>
+      <div style={{ fontWeight: 600 }}>Schedule against the bank</div>
+      <div data-testid={"debtctl-recon-summary-" + id} style={{ color: rec.ok ? "var(--teal)" : "var(--rust)", marginTop: 2 }}>{rec.ok ? "Everything checked agrees: " : "Needs a look: "}{parts.join(" · ")}.</div>
+      {autoNote && (
+        <div data-testid={"debtctl-autotie-" + id} style={{ fontSize: 12, marginTop: 8, padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 6 }}>
+          {autoNote} <button className="bw-btn small" data-testid={"debtctl-autotie-undo-" + id} onClick={undo}>Undo</button>
+        </div>
+      )}
+      {shown.length > 0 && (
+        <div style={{ overflowX: "auto", maxHeight: 340, overflowY: "auto", marginTop: 8 }}>
+          <table className="bw-table" data-testid={"debtctl-recon-table-" + id}>
+            <thead><tr><th>Month</th><th style={{ textAlign: "right" }}>EMI in the schedule</th><th style={{ textAlign: "right" }}>Debit</th><th style={{ textAlign: "right" }}>Difference</th><th>What it shows</th></tr></thead>
+            <tbody>
+              {shown.map((r) => (
+                <tr key={r.period} data-testid={"debtctl-recon-row-" + id + "-" + r.period} data-flag={r.flag || "ok"}>
+                  <td>{r.label}</td>
+                  <td style={{ textAlign: "right" }}>{typeof r.emi === "number" ? inr(r.emi) : "—"}</td>
+                  <td style={{ textAlign: "right" }}>{r.debit ? inr(r.debit.amount) : "—"}</td>
+                  <td style={{ textAlign: "right", color: r.flag === "differs" ? "var(--rust)" : "var(--ink-soft)" }}>{r.diff === null ? "—" : r.diff === 0 ? "none" : (r.diff > 0 ? "+" : "−") + inr(Math.abs(r.diff))}</td>
+                  <td style={{ color: flagColor(r.flag) }}>
+                    {r.words}
+                    {r.flag === "pending" && r.debit && <> <button className="bw-btn small" data-testid={"debtctl-tie-" + r.debit.id} onClick={() => tie(r.debit.id, r.period)}>Tie to {r.label}</button> <button className="bw-btn small" data-testid={"debtctl-notemi-" + r.debit.id} onClick={() => notEmi(r.debit.id)}>Not an EMI</button></>}
+                    {r.flag === "differs" && r.debit && <> {link(r.debit.id)}</>}
+                    {r.flag === "pending" && r.debit && <> {link(r.debit.id)}</>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {upcoming > 0 && <div data-testid={"debtctl-recon-upcoming-" + id} style={{ color: "var(--ink-soft)", marginTop: 4 }}>{upcoming} later month{upcoming === 1 ? "" : "s"} in the schedule, not yet due.</div>}
+      {rec.extras.length > 0 && (
+        <div data-testid={"debtctl-recon-extras-" + id} style={{ marginTop: 10 }}>
+          <div style={{ fontWeight: 600 }}>Debits linked to this loan that fit no month</div>
+          {rec.extras.map((x) => (
+            <div key={x.txnId} data-testid={"debtctl-recon-extra-" + id + "-" + x.txnId} style={{ marginTop: 6 }}>
+              {inr(x.amount)} on {loanDayWords(x.date)}: {x.words}.{" "}
+              {x.canTie && <><button className="bw-btn small" data-testid={"debtctl-tie-" + x.txnId} onClick={() => tie(x.txnId, x.canTie)}>Tie to {monthName(x.canTie)} anyway</button>{" "}</>}
+              <button className="bw-btn small" data-testid={"debtctl-notemi-" + x.txnId} onClick={() => notEmi(x.txnId)}>Not an EMI</button> {link(x.txnId)}
+            </div>
+          ))}
+        </div>
+      )}
+      {rec.before.length > 0 && (
+        <div data-testid={"debtctl-recon-before-" + id} style={{ marginTop: 10, color: "var(--ink-soft)", fontSize: 12 }}>
+          {rec.before.length} earlier debit{rec.before.length === 1 ? " is" : "s are"} linked to this loan ({inr(rec.before.reduce((n, x) => n + x.amount, 0))} in all, {loanDayWords(rec.before[0].date)}{rec.before.length > 1 ? " to " + loanDayWords(rec.before[rec.before.length - 1].date) : ""}). They come before the loan summary, which plans forward from its date, so there is no schedule month to check {rec.before.length === 1 ? "it" : "them"} against. Nothing is wrong with {rec.before.length === 1 ? "it" : "them"}.
+        </div>
+      )}
+      {rec.notEmi.length > 0 && (
+        <div data-testid={"debtctl-recon-notemi-" + id} style={{ marginTop: 10, color: "var(--ink-soft)" }}>
+          <div style={{ fontWeight: 600, color: "inherit" }}>Marked as not an EMI</div>
+          {rec.notEmi.map((x) => <div key={x.txnId} style={{ marginTop: 4 }}>{inr(x.amount)} on {loanDayWords(x.date)} {link(x.txnId)}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Debt Control (not to be confused with the Debt pillar screen, DebtOverview, which
  *  owns the actual outstanding-balance figures) - reconciliation only, split into two
  *  tabs since loan and CC resolve through genuinely different paths:
@@ -16080,7 +19350,8 @@ function DebtOverview({ accounts, debtSchedules, onGoToUpload }) {
  *  and a Total row (rather than separate hero-stat cards plus a separate breakdown
  *  table), and an account filter that narrows both the table and the transaction
  *  list below it. */
-function DebtControlView({ transactions, accounts, debtSchedules }) {
+function DebtControlView({ transactions, accounts, debtSchedules, loanControl, setTransactions, tieSchedules, coverageOf, model, onOpenAudit, showToast }) {
+  const todayStr = new Date().toISOString().slice(0, 10);
   const [subTab, setSubTab] = useState("classic"); // classic | creditCard
   const [period, setPeriod] = useState("all");
   const [accountFilter, setAccountFilter] = useState("all");
@@ -16095,6 +19366,24 @@ function DebtControlView({ transactions, accounts, debtSchedules }) {
     const s = new Set(transactions.filter((t) => t.category === "Transfer").map((t) => t.date.slice(0, 7)));
     return [...s].sort().reverse();
   }, [transactions]);
+
+  // The loans Debt Control checks: those with a loan summary and those with a saved schedule (682).
+  const reconLoanIds = useMemo(() => {
+    const ids = new Set(Object.keys((loanControl && loanControl.loans) || {}));
+    (tieSchedules || debtSchedules || []).forEach((sc) => { if (sc && sc.accountId && sc.entries && sc.entries.length && debtAccounts.some((a) => a.id === sc.accountId)) ids.add(sc.accountId); });
+    return [...ids];
+  }, [loanControl, tieSchedules, debtSchedules, debtAccounts]);
+  // Debt payments linked to no loan whose amount is within Rs 5 of exactly one loan's EMI: offered as a suggestion, never linked silently (682).
+  const unlinkedSuggestions = useMemo(() => {
+    const emiOf = (id) => {
+      const L = loanControl && loanControl.loans && loanControl.loans[id];
+      if (L && typeof L.emi === "number") return L.emi;
+      const rows = (tieSchedules || debtSchedules || []).filter((sc) => sc && sc.accountId === id).flatMap((sc) => sc.entries || []).filter((e) => e.period <= todayStr.slice(0, 7) && typeof e.emi === "number").sort((x, y) => String(y.period).localeCompare(String(x.period)));
+      return rows.length ? rows[0].emi : null;
+    };
+    const loans = reconLoanIds.map((id) => ({ id, name: (debtAccounts.find((a) => a.id === id) || {}).nickname || "a loan", emi: emiOf(id) }));
+    return unlinkedLoanDebits({ transactions, loans }).filter((u) => period === "all" || u.date.slice(0, 7) === period).filter((u) => accountFilter === "all" || accountFilter === u.loanId);
+  }, [transactions, loanControl, reconLoanIds, tieSchedules, debtSchedules, debtAccounts, period, accountFilter]);
 
   // Reset the account filter when switching tabs, since Classic Debt and Credit Card
   // filter against entirely different account sets.
@@ -16113,7 +19402,7 @@ function DebtControlView({ transactions, accounts, debtSchedules }) {
         // now both are "Debt Payment", told apart by frequencyClass instead - recombined
         // here into the same readable label the old subCategory alone used to give.
         type: t.subCategory === "Debt Payment" ? (t.frequencyClass === "Recurring" ? "Debt-EMI" : "Debt-Lumpsum Payment") : "Debt-Disbursement",
-        accountId: t.accountId, linkedAccountId: t.linkedAccountId || null,
+        accountId: t.accountId, linkedAccountId: t.linkedAccountId || null, adjustmentId: t.adjustmentId || null,
         amount: t.direction === "credit" ? t.amount : -t.amount,
       }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
@@ -16135,10 +19424,13 @@ function DebtControlView({ transactions, accounts, debtSchedules }) {
           }
         });
       });
+      // A loan with no saved schedule is read from the plan its latest summary starts, up to this month (backlog 696).
+      const plan = loanControl && loanControl.planEmis && loanControl.planEmis[acct.id];
+      if (plan && Object.keys(periodMap).length === 0) Object.keys(plan).forEach((p) => { periodMap[p] = { emi: plan[p], importedAt: 0 }; });
       byAccount[acct.id] = periodMap;
     });
     return byAccount;
-  }, [debtAccounts, debtSchedules]);
+  }, [debtAccounts, debtSchedules, loanControl]);
 
   function scheduleEmiFor(accountId) {
     const periodMap = scheduleByAccountPeriod[accountId] || {};
@@ -16284,6 +19576,42 @@ function DebtControlView({ transactions, accounts, debtSchedules }) {
 
       {subTab === "classic" ? (
         <div>
+          {reconLoanIds.filter((id) => accountFilter === "all" || accountFilter === id).map((id) => {
+            const L = (loanControl && loanControl.loans && loanControl.loans[id]) || null, acct = debtAccounts.find((a) => a.id === id);
+            return (
+              <div key={id} data-testid={"debtctl-loan-" + id} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "10px 12px", marginBottom: 12, fontSize: 12.5 }}>
+                {!L && <div data-testid={"debtctl-anchor-" + id}><b>{acct ? acct.nickname : "Loan"}</b> &middot; checked against its saved schedule (no loan summary yet)</div>}
+                {L && <div data-testid={"debtctl-anchor-" + id}><b>{acct ? acct.nickname : "Loan"}</b> &middot; latest loan summary {loanDayWords(L.asOfDate)} &middot; outstanding {inr(L.outstanding)} ({L.state === "confirmed" ? "confirmed by you" : L.state === "derived" ? "worked out from the page" : "as printed"}){L.rate != null ? " · rate " + L.rate + "%" : ""}{L.emi != null ? " · EMI " + inr(L.emi) : ""}{L.remainingMonths != null ? " · " + L.remainingMonths + " months left" : ""}</div>}
+                {L && L.bridges.length > 0 && (
+                  <div data-testid={"debtctl-bridge-" + id} style={{ marginTop: 8 }}>
+                    <div style={{ fontWeight: 600 }}>Between your summaries</div>
+                    {L.bridges.map((b, i) => (
+                      <div key={i} data-testid={"debtctl-bridge-" + id + "-" + i} style={{ marginTop: 6 }}>
+                        <div>{loanDayWords(b.from)} &rarr; {loanDayWords(b.to)}</div>
+                        {b.recorded.map((x, j) => <div key={j} style={{ color: "var(--ink-soft)" }}>{x}</div>)}
+                        {b.words && b.words.lines.map((l) => <div key={l.key} style={{ color: "var(--rust)" }}>{l.text}</div>)}
+                        {b.words && b.words.agree && b.recorded.length === 0 && <div style={{ color: "var(--ink-soft)" }}>{b.words.agree}</div>}
+                        {b.words && b.words.totals && <div style={{ color: "var(--ink-soft)" }}>{b.words.totals}</div>}
+                        {b.words && b.words.check && <div style={{ color: "var(--ink-soft)" }}>{b.words.check}</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {setTransactions && <LoanReconBlock id={id} transactions={transactions} setTransactions={setTransactions} tieSchedules={tieSchedules} coverageOf={coverageOf} model={model} today={todayStr} onOpenAudit={onOpenAudit} showToast={showToast} />}
+              </div>
+            );
+          })}
+          {unlinkedSuggestions.length > 0 && (
+            <div data-testid="debtctl-unlinked" style={{ border: "1px solid var(--ochre)", borderRadius: 8, padding: "10px 12px", marginBottom: 12, fontSize: 12.5 }}>
+              <div style={{ fontWeight: 600 }}>Debt payments not linked to a loan</div>
+              <div style={{ color: "var(--ink-soft)", marginTop: 2 }}>Each amount is within {inr(5)} of one loan's EMI, so it may belong to that loan. Nothing is linked until you do it.</div>
+              {unlinkedSuggestions.map((u) => (
+                <div key={u.txnId} data-testid={"debtctl-unlinked-" + u.txnId} style={{ marginTop: 6 }}>
+                  {inr(u.amount)} on {loanDayWords(u.date)}: may belong to {u.loanName}. {onOpenAudit && <button type="button" data-testid={"debtctl-open-" + u.txnId} style={AUDIT_LINK} onClick={() => onOpenAudit(u.txnId)}>Open details</button>}
+                </div>
+              ))}
+            </div>
+          )}
           <p className="bw-lead">
             EMI genuinely checks against the amortization schedule for this period. Disbursement and Lumpsum
             Payment have no schedule-side counterpart to reconcile against — shown here for visibility, not
@@ -16340,7 +19668,10 @@ function DebtControlView({ transactions, accounts, debtSchedules }) {
                 {classicRows.map((r) => (
                   <tr key={r.id}>
                     <td style={{ whiteSpace: "nowrap", fontSize: 11.5, color: "var(--ink-soft)" }}>{r.date}</td>
-                    <td>{r.description}</td>
+                    <td>
+                      {r.description}
+                      {r.adjustmentId && <div data-testid={"lump-status-" + r.id} style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 2 }}>{(loanControl && loanControl.notes && loanControl.notes[r.id]) || (r.amount >= 0 ? "Noted as a disbursement; not yet in the outstanding (a newer loan summary confirms it)." : "Noted as a part-payment and applied provisionally, until a newer loan summary confirms it.")}</div>}
+                    </td>
                     <td><span className="bw-pill" style={{ background: "var(--slate)", fontSize: 10 }}>{r.type}</span></td>
                     <td className={`bw-amt ${r.amount >= 0 ? "credit" : "debit"}`}>{r.amount >= 0 ? "+" : "−"}{inr(Math.abs(r.amount))}</td>
                   </tr>
@@ -16650,10 +19981,8 @@ function InvestmentsControlView({ transactions, accounts, holdingSnapshots }) {
  *     these same already-computed transitions rather than a separate calculation.
  *   - Other Investments (OtherInvestmentsPanel): PF, Gold, Property, and similar
  *     holdings that don't come from a holdings-statement-style import. */
-function InvestmentsOverview({ accounts, setAccounts, holdingSnapshots, otherInvestments, setOtherInvestments, onGoToUpload, effectiveTier, showToast }) {
-  const [activeSection, setActiveSection] = useState("market"); // market | statement | manual
-  const [apiKey, setApiKeyLocal] = useState("");
-  useEffect(() => { (async () => { setApiKeyLocal(await loadState("geminiApiKey", "")); })(); }, []);
+function InvestmentsOverview({ accounts, setAccounts, holdingSnapshots, otherInvestments, setOtherInvestments, transactions, onGoToUpload, effectiveTier, showToast, draft, onDraftTaken }) {
+  const [activeSection, setActiveSection] = useState(draft ? "other" : "market"); // market | statement | manual
   const investmentAccounts = useMemo(() => accounts.filter((a) => a.type === "demat" || a.type === "mutualFund"), [accounts]);
 
   const accountTransitions = useMemo(() => {
@@ -16792,7 +20121,7 @@ function InvestmentsOverview({ accounts, setAccounts, holdingSnapshots, otherInv
       )}
 
       {activeSection === "other" && (
-        <OtherInvestmentsPanel accounts={accounts} setAccounts={setAccounts} otherInvestments={otherInvestments} setOtherInvestments={setOtherInvestments} apiKey={apiKey} effectiveTier={effectiveTier} showToast={showToast} />
+        <OtherInvestmentsPanel accounts={accounts} setAccounts={setAccounts} otherInvestments={otherInvestments} setOtherInvestments={setOtherInvestments} transactions={transactions} effectiveTier={effectiveTier} showToast={showToast} draft={draft} onDraftTaken={onDraftTaken} onGoToUpload={onGoToUpload} />
       )}
     </div>
   );
@@ -16958,94 +20287,6 @@ async function callOtherInvestmentExtract(images, apiKey) {
   return JSON.parse(textPart.text.replace(/```json|```/g, "").trim());
 }
 
-/** Optional PDF-upload shortcut for adding a PF, Gold, or Property entry - reads a
- *  statement's page images via callOtherInvestmentExtract, then fills in whichever of
- *  units/cost/value fields weren't directly printed using deriveOtherInvestmentFields
- *  (e.g. investedValue from units × costPerUnit, if only those two were extracted).
- *  Hands the combined result up to the parent form via onExtracted, which pre-fills
- *  the manual entry fields rather than committing anything on its own - the person
- *  still confirms or edits before the entry is actually saved. */
-function OtherInvestmentUploadFlow({ apiKey, onExtracted }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const [needsPassword, setNeedsPassword] = useState(false);
-  const [wrongPassword, setWrongPassword] = useState(false);
-  const [password, setPassword] = useState("");
-  const [pendingFile, setPendingFile] = useState(null);
-  const [extracted, setExtracted] = useState(null);
-
-  async function runExtraction(file, pwd) {
-    if (!apiKey) { setError("Add your Gemini API key in Upload → PDF (AI-assisted) first — this needs it to read the statement."); return; }
-    setBusy(true); setError(null); setNeedsPassword(false); setWrongPassword(false);
-    try {
-      const { images, truncated } = await renderPdfPagesAsImages(file, pwd || undefined);
-      if (images.length === 0) { setError("Couldn't render any pages from that PDF."); return; }
-      const result = await callOtherInvestmentExtract(images, apiKey);
-      const derived = deriveOtherInvestmentFields(
-        result.units ?? null, result.costPerUnit ?? null, result.currentPerUnit ?? null,
-        result.investedValue ?? null, result.currentValue ?? null
-      );
-      const combined = { ...result, ...derived };
-      setExtracted(combined);
-      onExtracted(combined);
-      if (truncated) setError("This PDF has more pages than could be read — only the first several were checked.");
-    } catch (err) {
-      if (err && err.needsPassword) {
-        setNeedsPassword(true);
-        setWrongPassword(!!err.wasWrongPassword);
-        setPendingFile(file);
-      } else {
-        setError(err.message || "Couldn't read or extract that file.");
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function handleFile(file) {
-    if (!file) return;
-    setExtracted(null);
-    if (!/\.pdf$/i.test(file.name)) { setError("Only PDF is supported here for now."); return; }
-    setPendingFile(file);
-    runExtraction(file, "");
-  }
-
-  return (
-    <div style={{ border: "1px dashed var(--line)", borderRadius: 6, padding: 14, marginBottom: 18 }}>
-      {!extracted && (
-        <label className="bw-dropzone" style={{ padding: "20px 14px" }}>
-          <input type="file" accept=".pdf" onChange={(e) => handleFile(e.target.files[0])} />
-          <Upload size={18} style={{ marginBottom: 6 }} />
-          <div style={{ fontSize: 12.5, fontWeight: 600 }}>Click to choose a PDF statement</div>
-        </label>
-      )}
-      {busy && <div style={{ fontSize: 12, color: "var(--ink-soft)", marginTop: 8 }}>Reading and extracting…</div>}
-      {needsPassword && (
-        <div style={{ marginTop: 10 }}>
-          <div className="bw-field">
-            <label>{wrongPassword ? "That password didn't work — try again" : "This PDF is password-protected"}</label>
-            <input type="text" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" />
-          </div>
-          <button className="bw-btn small" onClick={() => runExtraction(pendingFile, password)}>Unlock &amp; extract</button>
-        </div>
-      )}
-      {error && <p style={{ fontSize: 11.5, color: "var(--rust)", marginTop: 8 }}>{error}</p>}
-
-      {extracted && (
-        <div>
-          <p style={{ fontSize: 12, margin: "0 0 10px", color: "var(--teal)" }}>
-            <Check size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
-            Applied below — {extracted.institution || "institution not found"}, as of {extracted.asOfDate || "date not found"}
-            {extracted.currentValue !== null && `, current value ${inr(extracted.currentValue)}`}
-            {(extracted.derived?.currentValue || extracted.derived?.investedValue) && " (some figures calculated from units × price)"}. Review and adjust before saving.
-          </p>
-          <button className="bw-btn ghost small" onClick={() => { setExtracted(null); setPendingFile(null); }}>Upload a different file</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Manual/PDF-assisted entry for investments that don't come from a market-tracked
  *  holdings statement - PF, Gold, and Property, each a distinct assetSubtype under
  *  the shared "otherInvestment" account type. deriveOtherInvestmentFields fills in
@@ -17054,7 +20295,7 @@ function OtherInvestmentUploadFlow({ apiKey, onExtracted }) {
  *  every field every time. Property specifically also carries a location. Respects
  *  the same Free-tier one-investment-account limit and read-only enforcement as the
  *  market-tracked import flows. */
-function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOtherInvestments, apiKey, effectiveTier, showToast }) {
+function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOtherInvestments, transactions, effectiveTier, showToast, draft, onDraftTaken, onGoToUpload }) {
   const otherAccounts = useMemo(() => accounts.filter((a) => a.type === "otherInvestment"), [accounts]);
   const [selectedAccountId, setSelectedAccountId] = useState("__new__");
   const [assetSubtype, setAssetSubtype] = useState("PF");
@@ -17067,23 +20308,56 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
   const [investedValue, setInvestedValue] = useState("");
   const [currentValue, setCurrentValue] = useState("");
   const [asOfDate, setAsOfDate] = useState(new Date().toISOString().slice(0, 10));
-  const [showUpload, setShowUpload] = useState(false);
+  const [readFrom, setReadFrom] = useState(null); // the file whose figures were just filled in from Upload
+  // A fixed deposit's printed terms (backlog 646, 651; DATA_MODEL.md 3.12). The interest so far is worked out from these, never typed.
+  const [fdRate, setFdRate] = useState(""); const [fdMode, setFdMode] = useState(""); const [fdCompounding, setFdCompounding] = useState("");
+  const [fdDepositDate, setFdDepositDate] = useState(""); const [fdMaturityDate, setFdMaturityDate] = useState(""); const [fdMaturityAmount, setFdMaturityAmount] = useState("");
+  // A gold bond's own terms, as the certificate prints them (V5.7 step 6, backlog 651). Kept on the entry; they do not value the bond.
+  const [bondSeries, setBondSeries] = useState(""); const [bondIsin, setBondIsin] = useState(""); const [bondIssueDate, setBondIssueDate] = useState("");
+  const [bondMaturityDate, setBondMaturityDate] = useState(""); const [bondRate, setBondRate] = useState("");
+  // What a PF or PPF passbook read gave beyond the figures (V5.7 step 7): the account's own details, the balances, the checks and the entries (non-cash events). Saved with the entry.
+  const [pfDraft, setPfDraft] = useState(null);
 
   const selectedExistingAccount = selectedAccountId !== "__new__" ? accounts.find((a) => a.id === selectedAccountId) : null;
   const effectiveSubtype = selectedExistingAccount ? selectedExistingAccount.assetSubtype : assetSubtype;
 
   function resetEntryFields() {
     setUnits(""); setUnitOfMeasure(""); setCostPerUnit(""); setCurrentPerUnit(""); setInvestedValue(""); setCurrentValue("");
+    setFdRate(""); setFdMode(""); setFdCompounding(""); setFdDepositDate(""); setFdMaturityDate(""); setFdMaturityAmount("");
+    setBondSeries(""); setBondIsin(""); setBondIssueDate(""); setBondMaturityDate(""); setBondRate("");
+    setPfDraft(null);
   }
 
   function addEntry() {
     if (!asOfDate) { showToast("Enter the as-of date before adding this entry."); return; }
+    // A fixed deposit with the terms to work from: when no value was typed, its value on the as-of date is worked out from them (model/fdTerms.js).
+    const fdOn = effectiveSubtype === "FD";
+    const principalNum = investedValue ? parseAmountStr(investedValue) : null;
+    const fdTermsNow = fdOn && (fdRate.trim() || fdMaturityDate || fdMode || fdDepositDate) ? {
+      depositDate: /^\d{4}-\d{2}-\d{2}$/.test(fdDepositDate) ? fdDepositDate : null, maturityDate: /^\d{4}-\d{2}-\d{2}$/.test(fdMaturityDate) ? fdMaturityDate : null,
+      ratePercent: fdRate.trim() ? parseAmountStr(fdRate) : null, interestMode: fdMode || null, compounding: fdCompounding || null,
+      maturityAmount: fdMaturityAmount.trim() ? parseAmountStr(fdMaturityAmount) : null, principal: principalNum,
+    } : null;
+    const fdAccrues = !!(fdTermsNow && !currentValue.trim() && principalNum > 0 && fdTermsNow.ratePercent !== null && fdTermsNow.depositDate && fdTermsNow.interestMode);
+    const bondNow = effectiveSubtype === "GoldBond" && (bondSeries.trim() || bondIsin.trim() || bondIssueDate || bondMaturityDate || bondRate.trim()) ? {
+      series: bondSeries.trim() || null, isin: bondIsin.trim() || null,
+      issueDate: /^\d{4}-\d{2}-\d{2}$/.test(bondIssueDate) ? bondIssueDate : null, maturityDate: /^\d{4}-\d{2}-\d{2}$/.test(bondMaturityDate) ? bondMaturityDate : null,
+      ratePercent: bondRate.trim() ? parseAmountStr(bondRate) : null,
+    } : null;
+    // A PF or PPF passbook's own details travel only with a PF or PPF entry; if the type was changed after the read, they are dropped.
+    const pfNow = pfDraft && (effectiveSubtype === "PF" || effectiveSubtype === "PPF") ? {
+      kind: pfDraft.kind, balances: pfDraft.balances, opening: pfDraft.opening, financialYear: pfDraft.financialYear,
+      events: pfDraft.events, checks: pfDraft.checks, checksFailed: pfDraft.checksFailed,
+    } : null;
+    const pfAccountFields = pfNow ? Object.fromEntries(Object.entries(pfDraft.account).filter(([, v]) => v !== null && v !== undefined)) : {};
+    let currentToUse = currentValue;
+    if (fdAccrues) { const v = fdAccrue(fdTermsNow, principalNum, asOfDate); if (v) currentToUse = String(v.total); }
     const result = deriveOtherInvestmentFields(
       units ? parseAmountStr(units) : null,
       costPerUnit ? parseAmountStr(costPerUnit) : null,
       currentPerUnit ? parseAmountStr(currentPerUnit) : null,
       investedValue ? parseAmountStr(investedValue) : null,
-      currentValue ? parseAmountStr(currentValue) : null,
+      currentToUse ? parseAmountStr(currentToUse) : null,
     );
     if (result.currentValue === null) { showToast("Enter a current value (or enough to derive one) before adding this entry."); return; }
     let account = selectedExistingAccount;
@@ -17098,10 +20372,18 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
       showToast(`"${account.nickname}" is read-only on the Free plan — go to Accounts to switch which account stays active, or upgrade.`);
       return;
     }
+    // The same passbook read twice is not added twice (the entries in it would be listed twice).
+    if (pfNow && account && otherInvestments.some((e) => e.accountId === account.id && e.pf && e.asOfDate === asOfDate && e.currentValue === result.currentValue && JSON.stringify(e.pf.events) === JSON.stringify(pfNow.events))) { showToast("This passbook is already added for " + account.nickname + "."); return; }
     if (!account) {
       if (!nickname.trim()) return;
-      account = { id: uid("acc"), type: "otherInvestment", assetSubtype, nickname: nickname.trim(), location: assetSubtype === "Property" ? (location.trim() || null) : null };
+      account = { id: uid("acc"), type: "otherInvestment", assetSubtype, nickname: nickname.trim(), location: assetSubtype === "Property" ? (location.trim() || null) : null, ...(fdOn && fdTermsNow && fdTermsNow.maturityDate ? { maturityDate: fdTermsNow.maturityDate } : {}), ...pfAccountFields };
       setAccounts((prev) => [...prev, account]);
+    } else if (pfNow) {
+      const acctId = account.id;
+      setAccounts((prev) => prev.map((a) => (a.id === acctId ? { ...a, ...pfAccountFields } : a)));
+    } else if (fdOn && fdTermsNow && fdTermsNow.maturityDate && account.maturityDate !== fdTermsNow.maturityDate) {
+      const acctId = account.id, md = fdTermsNow.maturityDate;
+      setAccounts((prev) => prev.map((a) => (a.id === acctId ? { ...a, maturityDate: md } : a)));
     }
     setOtherInvestments((prev) => [...prev, {
       id: uid("oi"), accountId: account.id, asOfDate,
@@ -17110,6 +20392,9 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
       investedValue: result.investedValue, currentValue: result.currentValue,
       location: effectiveSubtype === "Property" ? (location.trim() || null) : null,
       derived: result.derived, importedAt: Date.now(),
+      ...(fdTermsNow ? { terms: { ...fdTermsNow, accrues: fdAccrues } } : {}),
+      ...(bondNow ? { bond: bondNow } : {}),
+      ...(pfNow ? { pf: pfNow } : {}),
     }]);
     setSelectedAccountId(account.id);
     resetEntryFields();
@@ -17120,7 +20405,31 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
   }
 
   function handleExtracted(result) {
-    if (result.assetSubtype && OTHER_INVESTMENT_SUBTYPES.includes(result.assetSubtype)) setAssetSubtype(result.assetSubtype);
+    if (result.assetSubtype && (OTHER_INVESTMENT_SUBTYPES.includes(result.assetSubtype) || result.assetSubtype === "FD" || result.assetSubtype === "GoldBond" || result.assetSubtype === "PPF")) setAssetSubtype(result.assetSubtype);
+    if (result.pf) {
+      setPfDraft(result.pf);
+      // One account per member id (EPF) or account number (PPF): a passbook of an account already added goes to that account.
+      const ref = result.pf.reference;
+      const known = ref && ref.value ? accounts.find((a) => a.type === "otherInvestment" && a[ref.field] === ref.value) : null;
+      if (known) setSelectedAccountId(known.id);
+    }
+    if (result.bond) {
+      const b = result.bond;
+      if (b.series) setBondSeries(b.series);
+      if (b.isin) setBondIsin(b.isin);
+      if (b.issueDate) setBondIssueDate(b.issueDate);
+      if (b.maturityDate) setBondMaturityDate(b.maturityDate);
+      if (b.ratePercent !== null && b.ratePercent !== undefined) setBondRate(String(b.ratePercent));
+    }
+    if (result.terms) {
+      const t = result.terms;
+      if (t.ratePercent !== null && t.ratePercent !== undefined) setFdRate(String(t.ratePercent));
+      if (t.interestMode) setFdMode(t.interestMode);
+      if (t.compounding) setFdCompounding(t.compounding);
+      if (t.depositDate) setFdDepositDate(t.depositDate);
+      if (t.maturityDate) setFdMaturityDate(t.maturityDate);
+      if (t.maturityAmount !== null && t.maturityAmount !== undefined) setFdMaturityAmount(String(t.maturityAmount));
+    }
     if (result.asOfDate) setAsOfDate(result.asOfDate);
     if (result.units !== null) setUnits(String(result.units));
     if (result.unitOfMeasure) setUnitOfMeasure(result.unitOfMeasure);
@@ -17128,8 +20437,17 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
     if (result.currentPerUnit !== null) setCurrentPerUnit(String(result.currentPerUnit));
     if (result.investedValue !== null) setInvestedValue(String(result.investedValue));
     if (result.currentValue !== null) setCurrentValue(String(result.currentValue));
-    if (result.institution && !nickname) setNickname(result.institution);
+    if (result.institution && !nickname) setNickname(result.pf ? result.institution + " " + result.pf.kind : result.institution);
   }
+
+  // Figures read from a file on Upload land here pre-filled; the person checks them and chooses Add entry.
+  useEffect(() => {
+    if (!draft) return;
+    setSelectedAccountId("__new__");
+    handleExtracted(draft.extracted);
+    setReadFrom({ fileName: draft.fileName, truncated: draft.truncated, note: draft.extracted && draft.extracted.note ? draft.extracted.note : null });
+    onDraftTaken && onDraftTaken();
+  }, [draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div>
@@ -17140,12 +20458,33 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
         value if that's all you know.
       </p>
 
-      <button className="bw-btn ghost small" style={{ marginBottom: 14 }} onClick={() => setShowUpload((v) => !v)}>
-        <Upload size={12} /> {showUpload ? "Hide" : "Or, upload a statement (PDF)"}
-      </button>
-      {showUpload && <OtherInvestmentUploadFlow apiKey={apiKey} onExtracted={handleExtracted} />}
+      {readFrom ? (
+        <p data-testid="oi-read-banner" style={{ fontSize: 12, margin: "0 0 14px", color: "var(--teal)" }}>
+          <Check size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
+          Read from {readFrom.fileName}. Check the figures below, then choose Add entry. Nothing is saved until you do.
+          {readFrom.truncated ? " This PDF has more pages than could be read, so only the first several were checked." : ""}
+          {readFrom.note ? <span data-testid="oi-read-note" style={{ display: "block", marginTop: 4, color: "var(--ink-soft)" }}>{readFrom.note}</span> : null}
+        </p>
+      ) : (
+        <p data-testid="oi-upload-pointer" style={{ fontSize: 12, margin: "0 0 14px", color: "var(--ink-soft)" }}>
+          Have a statement or certificate? Add it from <button className="bw-btn ghost small" style={{ padding: "0 4px" }} onClick={onGoToUpload}>Upload</button> and the figures are filled in here.
+        </p>
+      )}
 
-      <div className="bw-grid2">
+      {pfDraft && (
+        <div data-testid="pf-draft" style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 10, margin: "0 0 14px", fontSize: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>{pfDraft.kind} read: {pfDraft.events.length} {pfDraft.events.length === 1 ? "entry" : "entries"} found</div>
+          <div style={{ color: "var(--ink-soft)", marginBottom: 4 }}>The entries are kept with this account as non-cash records. They do not go into your cash flow, savings or income.</div>
+          {(pfDraft.checks || []).map((c) => (
+            <div key={c.id} data-testid={"pf-check-" + c.id} style={{ color: c.ok === false ? "var(--rust)" : "var(--ink-soft)" }}>
+              {c.ok === true ? "✓ " : c.ok === false ? "✗ " : "– "}{c.label}{c.ok === null ? " (not checked)" : ""}
+            </div>
+          ))}
+          {(pfDraft.problems || []).map((p, i) => <div key={"p" + i} style={{ color: "var(--ink-soft)" }}>{p}</div>)}
+        </div>
+      )}
+
+      <div id="bw-oi-form" className="bw-grid2">
         <div className="bw-field">
           <label>Account</label>
           <select value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)}>
@@ -17158,7 +20497,7 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
             <div className="bw-field">
               <label>Type</label>
               <select value={assetSubtype} onChange={(e) => setAssetSubtype(e.target.value)}>
-                {OTHER_INVESTMENT_SUBTYPES.map((t) => <option key={t}>{t}</option>)}
+                {INVESTMENT_KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
               </select>
             </div>
             <div className="bw-field">
@@ -17173,6 +20512,51 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
         <div className="bw-field">
           <label>Location (optional)</label>
           <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Bangalore" />
+        </div>
+      )}
+
+      {effectiveSubtype === "FD" && (
+        <div data-testid="fd-terms" style={{ border: "1px solid var(--line)", borderRadius: 6, padding: 12, marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>
+            What the receipt prints. With the rate, the deposit date and how interest is paid, the interest so far is worked out for you and shown apart from the amount you put in. Leave the value below blank to let it be.
+          </div>
+          <div className="bw-grid2">
+            <div className="bw-field"><label>Interest rate per year (%)</label><input type="text" inputMode="decimal" data-testid="fd-rate" value={fdRate} onChange={(e) => setFdRate(e.target.value)} placeholder="e.g. 7.1" /></div>
+            <div className="bw-field"><label>Interest is</label>
+              <select data-testid="fd-mode" value={fdMode} onChange={(e) => setFdMode(e.target.value)}>
+                <option value="">Choose</option><option value="cumulative">Added to the deposit (cumulative)</option><option value="payout">Paid out as it is earned</option>
+              </select>
+            </div>
+          </div>
+          <div className="bw-grid2">
+            <div className="bw-field"><label>Compounded</label>
+              <select data-testid="fd-compounding" value={fdCompounding} onChange={(e) => setFdCompounding(e.target.value)}>
+                <option value="">Not printed (worked out {DEFAULT_COMPOUNDING})</option>{COMPOUNDING_CHOICES.map((c) => <option key={c} value={c}>{c === "simple" ? "Simple interest" : c[0].toUpperCase() + c.slice(1)}</option>)}
+              </select>
+            </div>
+            <div className="bw-field"><label>Deposit date</label><input type="text" data-testid="fd-deposit-date" value={fdDepositDate} onChange={(e) => setFdDepositDate(e.target.value)} placeholder="YYYY-MM-DD" /></div>
+          </div>
+          <div className="bw-grid2">
+            <div className="bw-field"><label>Maturity date</label><input type="text" data-testid="fd-maturity-date" value={fdMaturityDate} onChange={(e) => setFdMaturityDate(e.target.value)} placeholder="YYYY-MM-DD" /></div>
+            <div className="bw-field"><label>Maturity amount (optional)</label><input type="text" inputMode="decimal" data-testid="fd-maturity-amount" value={fdMaturityAmount} onChange={(e) => setFdMaturityAmount(e.target.value)} placeholder="as printed" /></div>
+          </div>
+        </div>
+      )}
+
+      {effectiveSubtype === "GoldBond" && (
+        <div data-testid="bond-terms" style={{ border: "1px solid var(--line)", borderRadius: 6, padding: 12, marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>
+            What the certificate prints. It does not print what the bond is worth today: enter the grams and a gold rate per gram (or the value) below, with the date. The app does not look up a rate.
+          </div>
+          <div className="bw-grid2">
+            <div className="bw-field"><label>Series</label><input type="text" data-testid="bond-series" value={bondSeries} onChange={(e) => setBondSeries(e.target.value)} placeholder="e.g. SGB 2023-24 Series II" /></div>
+            <div className="bw-field"><label>ISIN (optional)</label><input type="text" data-testid="bond-isin" value={bondIsin} onChange={(e) => setBondIsin(e.target.value)} /></div>
+          </div>
+          <div className="bw-grid2">
+            <div className="bw-field"><label>Issue date</label><input type="text" data-testid="bond-issue-date" value={bondIssueDate} onChange={(e) => setBondIssueDate(e.target.value)} placeholder="YYYY-MM-DD" /></div>
+            <div className="bw-field"><label>Maturity date</label><input type="text" data-testid="bond-maturity-date" value={bondMaturityDate} onChange={(e) => setBondMaturityDate(e.target.value)} placeholder="YYYY-MM-DD" /></div>
+          </div>
+          <div className="bw-field" style={{ maxWidth: 200 }}><label>Interest rate per year (%)</label><input type="text" inputMode="decimal" data-testid="bond-rate" value={bondRate} onChange={(e) => setBondRate(e.target.value)} placeholder="e.g. 2.5" /></div>
         </div>
       )}
 
@@ -17219,23 +20603,40 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
             {otherAccounts.map((acct) => {
               const entries = otherInvestments.filter((e) => e.accountId === acct.id).sort((a, b) => b.asOfDate.localeCompare(a.asOfDate));
               const latest = entries[0];
-              const gain = latest && latest.investedValue !== null ? Math.round((latest.currentValue - latest.investedValue) * 100) / 100 : null;
+              // A deposit with terms shows today's value, principal and interest apart; every other account shows its newest entry as typed or printed.
+              const fdNow = acct.assetSubtype === "FD" ? fdValueOf(acct, otherInvestments, new Date().toISOString().slice(0, 10)) : null;
+              const shown = fdNow && fdNow.rolled ? { ...latest, currentValue: fdNow.total } : latest;
+              const bondOf = acct.assetSubtype === "GoldBond" ? (entries.find((e) => e.bond) || {}).bond || null : null; // newest entry that carries the certificate's terms
+              const gain = shown && shown.investedValue !== null && shown.investedValue !== undefined ? Math.round((shown.currentValue - shown.investedValue) * 100) / 100 : null;
               return (
                 <div key={acct.id} style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 14, background: "var(--card)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
                     <div>
                       <span style={{ fontWeight: 600 }}>{acct.nickname}</span>
-                      <span style={{ fontSize: 11, color: "var(--ink-soft)", marginLeft: 8 }}>{acct.assetSubtype}{acct.location ? ` · ${acct.location}` : ""}</span>
+                      <span style={{ fontSize: 11, color: "var(--ink-soft)", marginLeft: 8 }}>{investmentKindOf(acct.assetSubtype).label}{acct.location ? ` · ${acct.location}` : ""}</span>
+                      <button className="bw-btn ghost small" style={{ marginLeft: 10 }} onClick={() => { setSelectedAccountId(acct.id); const f = document.getElementById("bw-oi-form"); if (f && f.scrollIntoView) f.scrollIntoView({ block: "start" }); }}>Update value</button>
                     </div>
-                    {latest && (
+                    {shown && (
                       <div style={{ textAlign: "right" }}>
-                        <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 15, fontWeight: 600 }}>{inr(latest.currentValue)}</div>
+                        <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 15, fontWeight: 600 }}>{inr(shown.currentValue)}</div>
                         {gain !== null && (
                           <div style={{ fontSize: 11, color: gain >= 0 ? "var(--teal)" : "var(--rust)" }}>{gain >= 0 ? "+" : ""}{inr(gain)}</div>
                         )}
                       </div>
                     )}
                   </div>
+                  {fdNow && fdNow.rolled && (
+                    <div data-testid={"fd-breakdown-" + acct.id} style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 8 }}>
+                      Principal {inr(fdNow.principal)} + interest so far {inr(fdNow.interest)}{fdNow.derived ? " (worked out from the printed rate " + fdNow.entry.terms.ratePercent + "%, " + (fdNow.compoundingUsed === "simple" ? "simple interest" : "compounded " + fdNow.compoundingUsed + (fdNow.compoundingAssumed ? ", not printed so assumed" : "")) + ")" : fdNow.entry.terms.interestMode === "payout" ? " (interest is paid out to your bank account, so only the principal is held here)" : " (the maturity amount printed on the receipt)"}
+                      {acct.maturityDate ? (fdNow.matured ? ". Matured " : ". Matures ") + acct.maturityDate : ""}.
+                    </div>
+                  )}
+                  {bondOf && (
+                    <div data-testid={"bond-line-" + acct.id} style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 8 }}>
+                      {[bondOf.series, bondOf.issueDate ? "issued " + bondOf.issueDate : null, bondOf.maturityDate ? "matures " + bondOf.maturityDate : null, bondOf.ratePercent !== null && bondOf.ratePercent !== undefined ? "interest " + bondOf.ratePercent + "% a year, paid to your bank" : null].filter(Boolean).join(" · ")}
+                    </div>
+                  )}
+                  <PfCard acct={acct} entries={entries} transactions={transactions || []} accounts={accounts} fmt={inr} />
                   {entries.length > 0 ? (
                     <table className="bw-table">
                       <tbody>
@@ -17278,30 +20679,30 @@ function OtherInvestmentsPanel({ accounts, setAccounts, otherInvestments, setOth
  *  available to allocate a second time - a holding claimed by one goal can't also
  *  silently fund another. GoalWizard hosts creation; GoalCard and NearTermGoalCard
  *  render the two goal types' very different progress views. */
-function GoalsOverview({ goals, setGoals, accounts, holdingSnapshots, transactions, effectiveTier }) {
+function GoalsOverview({ goals, setGoals, accounts, holdingSnapshots, otherInvestments = [], transactions, spendGroups = [], plannedChecks = [], effectiveTier, seed, onSeedUsed, profileAge = null, profileRetireAge = null }) {
   const [apiKey, setApiKeyLocal] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(!!seed);
+  const [wizardSeed] = useState(seed || null);
+  useEffect(() => { if (seed && onSeedUsed) onSeedUsed(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [confirmingDelete, setConfirmingDelete] = useState(null);
+  const [editingId, setEditingId] = useState(null); // a Short-term goal being changed in the wizard (0.9.3.2)
+  const [openId, setOpenId] = useState(null); // the goal whose page is open (the v2 look: home of cards, then one goal)
 
   useEffect(() => {
     (async () => { setApiKeyLocal(await loadState("geminiApiKey", "")); })();
   }, []);
 
+  // Version 2 step V4 (backlog 404): the portfolio totals are read from the model, from
+  // each account's latest printed reading - the same figures this summed before.
   const portfolioTotals = useMemo(() => {
-    const investmentAccounts = accounts.filter((a) => a.type === "demat" || a.type === "mutualFund");
-    let invested = 0, current = 0;
-    investmentAccounts.forEach((acct) => {
-      const snaps = holdingSnapshots.filter((s) => s.accountId === acct.id).sort((a, b) => a.asOfDate.localeCompare(b.asOfDate));
-      if (snaps.length === 0) return;
-      const latest = snaps[snaps.length - 1];
-      invested += latest.totalInvestedValue || 0;
-      current += latest.totalCurrentValue || 0;
-    });
-    return { invested, current };
+    const { store } = modelFromAppState({ accounts, transactions: [], holdingSnapshots, otherInvestments: [], debtSchedules: [] });
+    const m = investmentsOn(store, modelSelectors, new Date().toISOString().slice(0, 10));
+    return { invested: m.invested, current: m.current };
   }, [accounts, holdingSnapshots]);
 
-  const holdingsIndex = useMemo(() => buildHoldingsIndex(accounts, holdingSnapshots), [accounts, holdingSnapshots]);
+  const holdingsIndex = useMemo(() => buildHoldingsIndex(accounts, holdingSnapshots, otherInvestments), [accounts, holdingSnapshots, otherInvestments]);
   const averageMonthlyExpense = useMemo(() => computeAverageMonthlyExpense(transactions), [transactions]);
+  const averageMonthlyLoanPayments = useMemo(() => computeAverageMonthlyLoanPayments(transactions, accounts), [transactions, accounts]);
 
   // Fund-selection funding (assign specific holdings, rather than a portfolio-wide
   // rupee amount) applies to any goal due in under a year — the goal TYPE doesn't
@@ -17311,124 +20712,157 @@ function GoalsOverview({ goals, setGoals, accounts, holdingSnapshots, transactio
   const nearTermGoals = goals.filter((g) => (g.yearsToGoal || 0) < 1);
   const longTermGoals = goals.filter((g) => (g.yearsToGoal || 0) >= 1);
 
-  // Whatever's been assigned to a near-term goal is a deliberate, specific claim on
-  // named holdings — it comes OUT of the pool other goals can draw from, the same way
-  // money already spent isn't available to allocate twice.
-  const nearTermResults = {};
-  let nearTermAssignedInvested = 0;
-  nearTermGoals.forEach((g) => {
-    const r = computeNearTermGoalTracking(g, holdingsIndex, accounts, holdingSnapshots);
-    nearTermResults[g.id] = r;
-    nearTermAssignedInvested += r.trackedInvested;
-  });
-  const poolForLongTermGoals = Math.max(0, portfolioTotals.invested - nearTermAssignedInvested);
-
+  // Every goal's progress. A goal with tagged holdings counts exactly those (each times its share) and they come OUT of the pool the
+  // untagged long-term goals draw from, so no money is counted twice (backlog 787).
   const todayStr = new Date().toISOString().slice(0, 10);
   const tracking = useMemo(
-    () => computeGoalsTracking(longTermGoals, poolForLongTermGoals, portfolioTotals.current * (portfolioTotals.invested > 0 ? poolForLongTermGoals / portfolioTotals.invested : 1), todayStr),
-    [longTermGoals, poolForLongTermGoals, portfolioTotals, todayStr]
+    () => computeAllGoalsTracking(goals, { holdingsIndex, accounts, holdingSnapshots, portfolioInvested: portfolioTotals.invested, portfolioCurrent: portfolioTotals.current, todayStr }),
+    [goals, holdingsIndex, accounts, holdingSnapshots, portfolioTotals, todayStr]
   );
+  const nearTermResults = tracking.perGoal;
+  const nearTermAssignedInvested = tracking.taggedMarketInvested;
+  const poolForLongTermGoals = tracking.portfolioInvested;
 
-  const assignedElsewhere = new Set();
-  nearTermGoals.forEach((g) => (g.assignedInstrumentKeys || []).forEach((k) => assignedElsewhere.add(k)));
+  // For the near-term picker, which keeps a whole holding for one goal: any holding another goal already counts a part of is not offered.
+  const takenMap = takenElsewhere(goals, null);
+  const holdingsAsOf = holdingSnapshots.length > 0 ? holdingSnapshots.reduce((latest, x) => (x.asOfDate > latest ? x.asOfDate : latest), holdingSnapshots[0].asOfDate) : "";
+  const assignedElsewhere = new Set(Object.keys(takenMap));
 
   function addGoal(goal) {
-    setGoals((prev) => [...prev, { ...goal, id: uid("goal"), createdAt: Date.now() }]);
+    // A4: the fields the person did not choose (where it stands, last looked at, the target date, the rate flags) are filled in; anything the wizard already set wins.
+    setGoals((prev) => [...prev, { ...newGoalFields(goal, todayStr, {}), ...goal, id: uid("goal"), createdAt: Date.now() }]);
     setCreating(false);
   }
   function deleteGoal(id) {
     setGoals((prev) => prev.filter((g) => g.id !== id));
     setConfirmingDelete(null);
+    setOpenId(null);
   }
   function updateGoal(id, patch) {
     setGoals((prev) => prev.map((g) => (g.id === id ? { ...g, ...patch } : g)));
   }
 
+  if (editingId) {
+    const editing = goals.find((g) => g.id === editingId);
+    if (editing) {
+      return <GoalWizard key={editingId} existing={editing} accounts={accounts} spendGroups={spendGroups} apiKey={apiKey} portfolioInvested={poolForLongTermGoals} tracking={tracking}
+        holdingsIndex={holdingsIndex} assignedElsewhere={new Set([...assignedElsewhere].filter((k) => !(editing.assignedInstrumentKeys || []).includes(k)))} averageMonthlyExpense={averageMonthlyExpense}
+        onCancel={() => setEditingId(null)} onCreate={(patch) => { updateGoal(editingId, patch); setEditingId(null); }} />;
+    }
+  }
   if (creating) {
-    return <GoalWizard apiKey={apiKey} portfolioInvested={poolForLongTermGoals} tracking={tracking}
-      holdingsIndex={holdingsIndex} assignedElsewhere={assignedElsewhere} averageMonthlyExpense={averageMonthlyExpense}
-      onCancel={() => setCreating(false)} onCreate={addGoal} />;
+    return <GoalWizard seed={wizardSeed} accounts={accounts} spendGroups={spendGroups} apiKey={apiKey} portfolioInvested={poolForLongTermGoals} tracking={tracking}
+      holdingsIndex={holdingsIndex} assignedElsewhere={assignedElsewhere} takenMap={takenMap} asOf={holdingsAsOf} averageMonthlyExpense={averageMonthlyExpense} profileAge={profileAge} profileRetireAge={profileRetireAge}
+      onCancel={() => setCreating(false)} onCreate={addGoal}
+      retirementGoal={goals.find((g) => g.type === "retirement" && g.state !== "archived") || null}
+      onOpenGoal={(id) => { setCreating(false); setOpenId(id); }} />;
   }
 
+  // The goal page: a long-term goal opens as GoalCard (the new page), a near-term one keeps its card inside the same frame.
+  const openGoal = openId ? goals.find((g) => g.id === openId) : null;
+  if (openGoal) {
+    const g = openGoal;
+    if ((g.yearsToGoal || 0) < 1) {
+      const i = nearTermGoals.findIndex((x) => x.id === g.id);
+      return (
+        <div className="gx-root" data-testid="goal-near-page"><GoalsStyle />
+          <div className="gx-soft" style={{ fontSize: 14, minHeight: 32, display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}><button type="button" className="gx-link" data-testid="goal-back" onClick={() => setOpenId(null)}>Goals</button><span aria-hidden="true">/</span><span>{g.name}</span></div>
+          <NearTermGoalCard key={g.id} goal={g} accounts={accounts} spendGroups={spendGroups} check={plannedChecks.find((c) => c.goalId === g.id) || null} result={nearTermResults[g.id]} averageMonthlyExpense={averageMonthlyExpense}
+              holdingsIndex={holdingsIndex} assignedElsewhere={assignedElsewhere} accentColor={goalAccentColor(i < 0 ? 0 : i)}
+              onUpdate={(patch) => updateGoal(g.id, patch)}
+              onEdit={() => setEditingId(g.id)}
+              confirmingDelete={confirmingDelete === g.id}
+              onAskDelete={() => setConfirmingDelete(g.id)}
+              onCancelDelete={() => setConfirmingDelete(null)}
+              onDelete={() => deleteGoal(g.id)}
+            />
+        </div>
+      );
+    }
+    return <GoalCard key={g.id} goal={g} result={tracking.perGoal[g.id]} holdingsIndex={holdingsIndex} takenMap={takenElsewhere(goals, g.id)} asOf={holdingSnapshots.length > 0 ? holdingSnapshots.reduce((latest, x) => (x.asOfDate > latest ? x.asOfDate : latest), holdingSnapshots[0].asOfDate) : ""} portfolioInvested={poolForLongTermGoals} accentColor={goalAccentColor(0)} onBack={() => setOpenId(null)}
+      onUpdate={(patch) => updateGoal(g.id, patch)} confirmingDelete={confirmingDelete === g.id} onAskDelete={() => setConfirmingDelete(g.id)} onCancelDelete={() => setConfirmingDelete(null)} onDelete={() => deleteGoal(g.id)} />;
+  }
+
+  // The home: one card per goal, with the plain reading (on track or behind) from the same plan code the goal page uses.
+  const typeName = (g) => (GOAL_TYPE_DEFAULTS[g.type] && GOAL_TYPE_DEFAULTS[g.type].label) || g.type;
+  const longItem = (g) => {
+    const res = tracking.perGoal[g.id] || {}, months = monthsBetween(todayStr, computeGoalTargetDate(g));
+    const m = computeGoalMath(g.costToday, g.inflationRate, g.returnRate, g.yearsToGoal, goalMathOpts(g)), cur = (res.trackedCurrentValue || 0) + (Number(g.lumpsumPlanned) || 0) + (res.source === "pooled" && g.type === "retirement" && g.retirement ? Number(g.retirement.savedToday) || 0 : 0), sip = Number(g.sipPlannedMonthly) || 0; // the same figure the goal page starts from
+    const planned = g.type !== "emergency" && g.type !== "shortterm" && !g.fundingMethod && Number(g.costToday) > 0 && Number(g.returnRate) > 0 && months > 0;
+    const base = { id: g.id, name: g.name, kind: typeName(g), state: g.state || "active", targetText: moneyWords(m.targetCorpus), target: m.targetCorpus, dateText: goalMonthYear(computeGoalTargetDate(g)), nowText: moneyWords(cur) };
+    if (!planned) { const pct = m.targetCorpus > 0 ? Math.min(100, (cur / m.targetCorpus) * 100) : 0; return { ...base, pct, tone: pct >= 100 ? "ok" : "warn", pill: pct >= 100 ? "Reached" : `${pct.toFixed(0)}% there`, monthlyText: "" }; }
+    const series = pathSeries({ current: cur, sip, stepUpPct: g.sipStepUpPct, returnPct: g.returnRate, months });
+    const v = goalVerdict({ target: m.targetCorpus, current: cur, sipMonthly: sip, stepUpPct: g.sipStepUpPct, returnPct: g.returnRate, months });
+    const st = g.state || "active", behind = v.status === "behind";
+    return { ...base, series, endText: moneyWords(series.money[series.money.length - 1]), tone: st === "paused" || st === "archived" ? "idle" : st === "achieved" || !behind ? "ok" : "warn",
+      pill: st === "paused" ? "Paused" : st === "archived" ? "Archived" : st === "achieved" ? "Achieved" : behind ? "Behind" : v.status === "met" ? "Reached" : "On track", monthlyText: sip > 0 ? `Putting in ${inr(sip)} a month` : "Nothing put in each month yet" };
+  };
+  const nearItem = (g) => {
+    const r = nearTermResults[g.id] || { trackedCurrentValue: 0 };
+    const target = g.type === "emergency" ? Math.round((g.emergencyMonths || 6) * averageMonthlyExpense * 100) / 100 : (g.costToday || 0);
+    const pct = target > 0 ? Math.min(100, (r.trackedCurrentValue / target) * 100) : 0;
+    const st = g.state || "active";
+    return { id: g.id, name: g.name, kind: typeName(g), state: st, targetText: moneyWords(target), target, dateText: goalMonthYear(computeGoalTargetDate(g)), nowText: moneyWords(r.trackedCurrentValue), pct,
+      tone: st === "paused" || st === "archived" ? "idle" : st === "achieved" || pct >= 100 ? "ok" : "warn",
+      pill: st === "paused" ? "Paused" : st === "archived" ? "Archived" : st === "achieved" ? "Achieved" : pct >= 100 ? "Funded" : `${pct.toFixed(0)}% funded`, monthlyText: "Due in under a year" };
+  };
+  const items = [...nearTermGoals.map(nearItem), ...[...longTermGoals].sort((a, b) => a.createdAt - b.createdAt).map(longItem)];
+  // What the goals need each month in total (G11), against what a usual month leaves after spending.
+  const needs = longTermGoals.filter((g) => (g.state || "active") === "active" && Number(g.costToday) > 0 && Number(g.returnRate) > 0).map((g) => {
+    const months = monthsBetween(todayStr, computeGoalTargetDate(g));
+    if (months <= 0) return null;
+    const target = computeGoalMath(g.costToday, g.inflationRate, g.returnRate, g.yearsToGoal, goalMathOpts(g)).targetCorpus;
+    const cur = (tracking.perGoal[g.id] || {}).trackedCurrentValue || 0;
+    return { id: g.id, name: g.name, monthly: Math.max(0, monthlyUnder({ target, returnPct: g.returnRate, months, stepUpPct: g.sipStepUpPct, current: cur })), going: Number(g.sipPlannedMonthly) || 0 };
+  }).filter(Boolean);
+  const income = computeAverageMonthlyIncome(transactions), spend = averageMonthlyExpense;
+  // Money already promised each month (backlog 820): loan payments, and what is set aside each month for planned spends that are still being saved for.
+  const loanPayments = Math.round(averageMonthlyLoanPayments);
+  const plannedSetAside = Math.round(computePlannedSpends(goals, holdingSnapshots, accounts, transactions).filter((p) => p.method === "reserve" && p.date > todayStr && reservedSoFar(p, todayStr) < p.outflow).reduce((t, p) => t + (p.reserveMonthly || 0), 0));
+  const going = Math.round(needs.reduce((t, n) => t + n.going, 0)), still = Math.round(needs.reduce((t, n) => t + Math.max(0, n.monthly - n.going), 0));
+  const goalsLastUpdated = holdingSnapshots.length > 0 ? holdingSnapshots.reduce((latest, x) => (x.asOfDate > latest ? x.asOfDate : latest), holdingSnapshots[0].asOfDate) : null;
+
   return (
-    <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 6 }}>
-        <div>
-          <h2 className="bw-h2" style={{ marginBottom: 2 }}>Goals</h2>
-          <p className="bw-lead" style={{ margin: 0 }}>What you're saving for, what it'll really cost, and whether you're on pace.</p>
-        </div>
-        {goals.length > 0 && (
-          canCreateGoal(goals, effectiveTier) ? (
-            <button className="bw-btn" onClick={() => setCreating(true)}><Plus size={14} /> New goal</button>
-          ) : (
-            <div style={{ fontSize: 12, color: "var(--ink-soft)", textAlign: "right" }}>
-              Free plan limit reached ({FREE_TIER_LIMITS.goals} goals) — <strong style={{ color: "var(--ink)" }}>Licensed</strong> unlocks unlimited.
+    <GoalsHome items={items} onOpen={setOpenId}
+      header={(
+        <header style={{ display: "flex", flexWrap: "wrap", gap: "12px 24px", alignItems: "flex-end", justifyContent: "space-between" }}>
+          <div><h1 className="gx-serif" style={{ fontSize: 34, lineHeight: 1.15 }}>Goals</h1><p className="gx-soft" style={{ marginTop: 4 }}>What you are saving for, what it will really cost, and whether you are on the way.</p></div>
+          {goals.length > 0 && (canCreateGoal(goals, effectiveTier)
+            ? <button className="gx-btn pri" data-testid="goal-new" onClick={() => setCreating(true)}><Plus size={14} /> New goal</button>
+            : <div className="gx-soft" style={{ fontSize: 13, textAlign: "right" }}>Free plan limit reached ({FREE_TIER_LIMITS.goals} goals). <strong style={{ color: "var(--g-ink)" }}>Licensed</strong> unlocks unlimited.</div>)}
+        </header>
+      )}
+      notice={(
+        <>
+          {portfolioTotals.invested > 0 && (
+            <section className="gx-card gx-num" data-testid="goals-investments" style={{ fontSize: 14 }}>
+              <div className="gx-lbl">Your investments{goalsLastUpdated ? ` as of ${goalsLastUpdated}` : ""}</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 24px", marginTop: 6 }}>
+                <span>Total invested <b>{inr(portfolioTotals.invested)}</b></span><span>Tagged to goals <b>{inr(nearTermAssignedInvested)}</b></span>
+                <span>Allocated to other goals <b style={{ color: tracking.manualOverAllocated ? "var(--g-danger)" : undefined }}>{inr(tracking.totalManualRequested)}</b></span>
+                <span>Not assigned to a goal <b style={{ color: "var(--g-teal)" }}>{inr(Math.max(0, poolForLongTermGoals - tracking.totalManualRequested))}</b></span>
+              </div>
+            </section>
+          )}
+          {tracking.manualOverAllocated && (
+            <div role="alert" style={{ background: "var(--g-warn)", color: "var(--g-warn-t)", borderRadius: 12, padding: "12px 14px", fontSize: 14 }}>
+              <strong>Goals are allocated {inr(tracking.totalManualRequested)}, but only {inr(poolForLongTermGoals)} is available</strong>{" "}
+              (portfolio invested value, minus whatever is tagged to your other goals). Lower the amount set aside on one or more of these goals:
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }} data-testid="goals-over-links">
+                {goals.filter((g) => (g.manualLumpsumAllocation || 0) > 0 && tracking.perGoal[g.id] && tracking.perGoal[g.id].source === "pooled").map((g) => (
+                  <button key={g.id} type="button" className="gx-fix" data-testid="goals-over-link" onClick={() => setOpenId(g.id)}>{g.name}: {inr(g.manualLumpsumAllocation)}</button>
+                ))}
+              </div>
             </div>
-          )
-        )}
-      </div>
-
-      {(() => {
-        const goalsLastUpdated = holdingSnapshots.length > 0
-          ? holdingSnapshots.reduce((latest, s) => (s.asOfDate > latest ? s.asOfDate : latest), holdingSnapshots[0].asOfDate)
-          : null;
-        return goalsLastUpdated ? (
-          <div style={{ fontSize: 12, color: "var(--ink-soft)", margin: "12px 0 -8px" }}>
-            Investment figures below as of: {goalsLastUpdated}
-          </div>
-        ) : null;
-      })()}
-
-      <div className="bw-waterfall-card" style={{ margin: "18px 0 22px" }}>
-        <div className="bw-waterfall" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-          <HeroStat label="Total invested (portfolio)" value={portfolioTotals.invested} color="var(--ink)" />
-          <HeroStat label="In near-term goals" value={nearTermAssignedInvested} color="var(--ink)" />
-          <HeroStat label="Allocated to other goals" value={tracking.totalManualRequested} color={tracking.manualOverAllocated ? "var(--rust)" : "var(--ink)"} />
-          <HeroStat label="Not assigned to a goal" value={Math.max(0, poolForLongTermGoals - tracking.totalManualRequested)} color="var(--teal)" />
-        </div>
-      </div>
-
-      {tracking.manualOverAllocated && (
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 9, fontSize: 12.5, padding: "10px 12px", marginBottom: 18, border: "1px solid var(--rust)", borderRadius: 6, background: "rgba(156,74,52,0.08)" }}>
-          <AlertCircle size={15} color="var(--rust)" style={{ marginTop: 1, flexShrink: 0 }} />
-          <span>
-            <strong>Goals are allocated {inr(tracking.totalManualRequested)}, but only {inr(poolForLongTermGoals)} is available</strong>{" "}
-            (portfolio invested value, minus whatever's assigned to your near-term goals). Reduce one or more goals' allocation below.
-          </span>
-        </div>
+          )}
+        </>
       )}
-
-      {goals.length === 0 ? (
-        <div className="bw-empty">
-          No goals yet.
-          <div style={{ marginTop: 10 }}>
-            <button className="bw-btn" onClick={() => setCreating(true)}><Plus size={14} /> Set your first goal</button>
-          </div>
+      afford={needs.length ? <AffordBar going={going} stillNeeded={still} free={income > 0 && spend > 0 ? Math.round(income - spend - loanPayments - plannedSetAside) : null} income={income} expense={spend} loanPayments={loanPayments} plannedSetAside={plannedSetAside} /> : null}
+      empty={(
+        <div className="gx-card" data-testid="goals-empty">No goals yet.
+          <div style={{ marginTop: 10 }}><button className="gx-btn pri" onClick={() => setCreating(true)}><Plus size={14} /> Set your first goal</button></div>
         </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {nearTermGoals.map((g, i) => (
-            <NearTermGoalCard key={g.id} goal={g} result={nearTermResults[g.id]} averageMonthlyExpense={averageMonthlyExpense}
-              holdingsIndex={holdingsIndex} assignedElsewhere={assignedElsewhere} accentColor={goalAccentColor(i)}
-              onUpdate={(patch) => updateGoal(g.id, patch)}
-              confirmingDelete={confirmingDelete === g.id}
-              onAskDelete={() => setConfirmingDelete(g.id)}
-              onCancelDelete={() => setConfirmingDelete(null)}
-              onDelete={() => deleteGoal(g.id)}
-            />
-          ))}
-          {[...longTermGoals].sort((a, b) => a.createdAt - b.createdAt).map((g, i) => (
-            <GoalCard key={g.id} goal={g} result={tracking.perGoal[g.id]} portfolioInvested={poolForLongTermGoals} accentColor={goalAccentColor(nearTermGoals.length + i)}
-              onUpdate={(patch) => updateGoal(g.id, patch)}
-              confirmingDelete={confirmingDelete === g.id}
-              onAskDelete={() => setConfirmingDelete(g.id)}
-              onCancelDelete={() => setConfirmingDelete(null)}
-              onDelete={() => deleteGoal(g.id)}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+      )} />
   );
 }
 
@@ -17440,7 +20874,7 @@ const SUGGESTED_CATEGORY_PATTERN = /arbitrage|liquid|debt|money\s*market|overnig
  *  specific holdings are checked on below (toggleHolding), not a portfolio-wide
  *  share - the whole point of near-term funding being tied to real, named,
  *  currently-liquid holdings rather than a growth projection. */
-function NearTermGoalCard({ goal, result, averageMonthlyExpense, holdingsIndex, assignedElsewhere, accentColor, onUpdate, confirmingDelete, onAskDelete, onCancelDelete, onDelete }) {
+function NearTermGoalCard({ goal, accounts = [], spendGroups = [], check = null, result, averageMonthlyExpense, holdingsIndex, assignedElsewhere, accentColor, onUpdate, onEdit, confirmingDelete, onAskDelete, onCancelDelete, onDelete }) {
   const isEmergency = goal.type === "emergency";
   const target = isEmergency
     ? Math.round((goal.emergencyMonths || 6) * averageMonthlyExpense * 100) / 100
@@ -17449,6 +20883,15 @@ function NearTermGoalCard({ goal, result, averageMonthlyExpense, holdingsIndex, 
   const shortfallVsTarget = Math.max(0, Math.round((target - result.trackedCurrentValue) * 100) / 100);
   const typeLabel = GOAL_TYPE_DEFAULTS[goal.type]?.label || goal.type;
   const assignedKeys = new Set(goal.assignedInstrumentKeys || []);
+  // How a Short-term goal is paid for decides what the card shows (#221): holdings only make sense when it is funded from investments.
+  const method = goal.type === "shortterm" ? (goal.fundingMethod || "investments") : "investments";
+  const nonInv = method !== "investments";
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const dueIso = computeGoalTargetDate(goal);
+  const daysLeft = Math.round((new Date(dueIso + "T00:00:00Z") - new Date(todayIso + "T00:00:00Z")) / 86400000);
+  const monthsLeft = Math.max(0, monthsBetweenKeys(todayIso.slice(0, 7), dueIso.slice(0, 7)));
+  const reservedNow = reservedSoFar({ method: "reserve", reserveMonthly: goal.reserveMonthly, reserveAlready: goal.reserveAlready, outflow: target, date: dueIso, createdAt: goal.createdAt }, todayIso);
+  const payAccount = accounts.find((x) => x.id === goal.payFromAccountId);
 
   function toggleHolding(key) {
     const next = new Set(assignedKeys);
@@ -17462,7 +20905,7 @@ function NearTermGoalCard({ goal, result, averageMonthlyExpense, holdingsIndex, 
         <div>
           <div style={{ fontFamily: "'Fraunces', serif", fontSize: 16, fontWeight: 600, color: accentColor || "var(--ink)" }}>{goal.name}</div>
           <div style={{ fontSize: 11.5, color: "var(--ink-soft)" }}>
-            {typeLabel} · due in under a year — funded from specific holdings, not a portfolio-wide assumption
+            {typeLabel} · {nonInv ? `due ${dueIso}` + (method === "reserve" ? " · set aside from income each month" : " · paid from an account when due") : "due in under a year — funded from specific holdings, not a portfolio-wide assumption"}
           </div>
         </div>
         {confirmingDelete ? (
@@ -17472,25 +20915,43 @@ function NearTermGoalCard({ goal, result, averageMonthlyExpense, holdingsIndex, 
             <button className="bw-btn ghost small" onClick={onCancelDelete}>Cancel</button>
           </div>
         ) : (
-          <button className="bw-btn ghost small" onClick={onAskDelete}><Trash2 size={12} /></button>
+          <div style={{ display: "flex", gap: 6 }}>
+            {goal.type === "shortterm" && onEdit && <button className="bw-btn ghost small" data-testid="goal-edit" onClick={onEdit}><Pencil size={12} /> Edit</button>}
+            <button className="bw-btn ghost small" onClick={onAskDelete}><Trash2 size={12} /></button>
+          </div>
         )}
       </div>
 
+      {method !== "account" && (<>
       <div style={{ height: 8, background: "var(--paper)", borderRadius: 3, overflow: "hidden", border: "1px solid var(--line)", marginBottom: 6 }}>
-        <div style={{ width: `${pctFunded}%`, height: "100%", background: pctFunded >= 100 ? "var(--teal)" : "var(--ochre)", transition: "width 0.3s" }} />
+        <div style={{ width: `${method === "reserve" ? (target > 0 ? Math.min(100, reservedNow / target * 100) : 0) : pctFunded}%`, height: "100%", background: pctFunded >= 100 ? "var(--teal)" : "var(--ochre)", transition: "width 0.3s" }} />
       </div>
       <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginBottom: 12 }}>
-        {inr(result.trackedCurrentValue)} reached of {inr(target)} target ({pctFunded.toFixed(0)}%)
+        {method === "reserve" ? <>{inr(reservedNow)} reserved of {inr(target)} ({target > 0 ? Math.min(100, reservedNow / target * 100).toFixed(0) : 0}%)</> : <>{inr(result.trackedCurrentValue)} reached of {inr(target)} target ({pctFunded.toFixed(0)}%)</>}
         {isEmergency && <> — {goal.emergencyMonths || 6} months × {inr(averageMonthlyExpense)}/month average expense</>}
       </div>
+      </>)}
 
+      {nonInv ? (
+        <div className="bw-summary-row" style={{ marginBottom: 12 }} data-testid="goal-card-stats">
+          <Stat label="Target" value={inr(target)} color="var(--ink)" />
+          {method === "reserve" ? (<>
+            <Stat label="Reserved so far" labelInfo="Counted from the month you started, inside your bank balance. Not shown as free to use." value={inr(reservedNow)} color="var(--teal)" />
+            <Stat label="Set aside each month" value={inr(goal.reserveMonthly || 0)} color="var(--ink)" hint={`${monthsLeft} month${monthsLeft === 1 ? "" : "s"} to go`} />
+          </>) : (<>
+            <Stat label="Due in" value={daysLeft > 0 ? `${daysLeft} day${daysLeft === 1 ? "" : "s"}` : "now"} color="var(--ink)" hint={dueIso} />
+            <Stat label="Paid from" value={payAccount ? payAccount.nickname : "Not chosen"} color="var(--ink)" />
+          </>)}
+        </div>
+      ) : (
       <div className="bw-summary-row" style={{ marginBottom: 12 }}>
         <Stat label="Target" value={inr(target)} color="var(--ink)" />
         <Stat label="Invested so far" labelInfo="Money you have put into the holdings assigned to this goal." value={inr(result.trackedInvested)} color="var(--ink)" hint={`now worth ${inr(result.trackedCurrentValue)}`} />
         <Stat label="Growth so far" value={inr(result.growth)} color={result.growth >= 0 ? "var(--teal)" : "var(--rust)"} />
       </div>
+      )}
 
-      {result.missingHoldings.length > 0 && (
+      {!nonInv && result.missingHoldings.length > 0 && (
         <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 11.5, padding: "8px 10px", marginBottom: 10, border: "1px solid var(--rust)", borderRadius: 6 }}>
           <AlertCircle size={13} color="var(--rust)" style={{ marginTop: 1, flexShrink: 0 }} />
           <span>
@@ -17501,7 +20962,7 @@ function NearTermGoalCard({ goal, result, averageMonthlyExpense, holdingsIndex, 
           </span>
         </div>
       )}
-      {result.missingHoldings.length === 0 && shortfallVsTarget > 0 && (goal.assignedInstrumentKeys || []).length > 0 && (
+      {!nonInv && result.missingHoldings.length === 0 && shortfallVsTarget > 0 && (goal.assignedInstrumentKeys || []).length > 0 && (
         <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 11.5, padding: "8px 10px", marginBottom: 10, border: "1px solid var(--ochre)", borderRadius: 6 }}>
           <AlertCircle size={13} color="var(--ochre)" style={{ marginTop: 1, flexShrink: 0 }} />
           <span>Short of target by {inr(shortfallVsTarget)} — assign more holdings, or add fresh investment toward this goal.</span>
@@ -17513,16 +20974,45 @@ function NearTermGoalCard({ goal, result, averageMonthlyExpense, holdingsIndex, 
           <label>Months of expenses to cover</label>
           <input type="text" inputMode="decimal" value={goal.emergencyMonths || 6}
             onChange={(e) => onUpdate({ emergencyMonths: parseFloat(e.target.value) || 6 })} />
+          <label style={{ marginTop: 8 }}>Bank cash set aside for this goal</label>
+          <input data-testid="goal-card-emergency-cash" type="text" inputMode="decimal" value={goal.emergencyCash || ""} placeholder="0"
+            onChange={(e) => onUpdate({ emergencyCash: parseAmountStr(e.target.value) || 0 })} />
         </div>
       )}
 
-      <details>
+      {nonInv && check && (
+        <div data-testid="goal-cash-check" style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 11.5, padding: "8px 10px", marginBottom: 10, border: "1px solid var(--rust)", borderRadius: 6 }}>
+          <AlertCircle size={13} color="var(--rust)" style={{ marginTop: 1, flexShrink: 0 }} />
+          <span>Cash may {check.level === "cannot" ? "not cover" : "run low for"} this on {check.date}: projected cash after it is {inr(check.balance)}{check.level === "below" ? `, under your ${inr(check.cushion)} cushion` : ""}. {check.alreadyShort ? `Your cash is already ${check.level === "cannot" ? "below zero" : "under your cushion"} that day without this (${inr(check.balanceWithout)}), so the trip is not the cause. See Cash Flow.` : `Setting aside about ${inr(check.suggestedMonthly)} a month from now would cover it.`}</span>
+        </div>
+      )}
+      {goal.type === "shortterm" && (
+        <div data-testid="goal-card-funding" style={{ border: "1px solid var(--line)", borderRadius: 6, padding: 10, marginBottom: 12, fontSize: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>How you pay for it</div>
+          <div data-testid="goal-card-funding-text" style={{ color: "var(--ink-soft)", lineHeight: 1.5 }}>
+            {FUNDING_METHODS[method]}
+            {method === "reserve" && <> · {inr(goal.reserveMonthly || 0)} a month{(goal.reserveAlready || 0) > 0 ? ` · ${inr(goal.reserveAlready)} already set aside in your bank` : ""}</>}
+            {method === "account" && <> · paid from {payAccount ? payAccount.nickname : "an account you have not chosen yet"}</>}
+            {method === "investments" && <> · {(goal.assignedInstrumentKeys || []).length} holding{(goal.assignedInstrumentKeys || []).length === 1 ? "" : "s"} assigned</>}
+            {goal.spendGroup ? ` · spending group ${goal.spendGroup}` : ""}
+            {" · due "}{dueIso}
+          </div>
+          <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "6px 0 0" }}>
+            {method === "reserve" && `About ${inr(reservedNow)} reserved so far, inside your bank balance. `}
+            {method === "account" && "Nothing is held back; Home tells you if cash may not cover it. "}
+            Use Edit to change any of this.
+          </p>
+        </div>
+      )}
+
+      {!nonInv && goal.type !== "shortterm" && (<details>
         <summary style={{ fontSize: 11.5, color: "var(--ink-soft)", cursor: "pointer" }}>Assign holdings</summary>
         <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "8px 0" }}>
           Arbitrage, liquid, and debt funds are suggested first — anything else is still selectable if you'd rather use it.
         </p>
         <HoldingsAssignmentPicker holdingsIndex={holdingsIndex} assignedKeys={assignedKeys} assignedElsewhere={assignedElsewhere} onToggle={toggleHolding} />
-      </details>
+      </details>)}
+      <GoalStateControls goal={goal} today={new Date().toISOString().slice(0, 10)} onUpdate={onUpdate} />
     </div>
   );
 }
@@ -17574,13 +21064,48 @@ function HoldingsAssignmentPicker({ holdingsIndex, assignedKeys, assignedElsewhe
  *  scaled down by whatever fraction is still unfunded - so a goal that's 60% funded
  *  correctly shows 40% of the original required contribution, not the full amount
  *  recalculated as if nothing had been saved yet. */
-function GoalCard({ goal, result, portfolioInvested, accentColor, onUpdate, confirmingDelete, onAskDelete, onCancelDelete, onDelete }) {
-  const math = computeGoalMath(goal.costToday, goal.inflationRate, goal.returnRate, goal.yearsToGoal);
+/** The goal page. Goals that grow over years open as the new page (GoalDetail); a retirement goal, or one without a plan, keeps the earlier card (LegacyGoalCard) until its own page is built. */
+function GoalCard({ goal, result, holdingsIndex = [], takenMap = {}, asOf = "", portfolioInvested, accentColor, onUpdate, confirmingDelete, onAskDelete, onCancelDelete, onDelete, onBack }) {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const months = monthsBetween(todayIso, computeGoalTargetDate(goal));
+  const isPlan = goal.type !== "emergency" && goal.type !== "shortterm" && !(goal.fundingMethod) && Number(goal.costToday) > 0 && Number(goal.returnRate) > 0 && months > 0;
+  if (goal.type === "retirement") { // every retirement goal has the retirement layout; one made without ages and spending asks for them on the page
+    return <RetirementPage goal={goal} result={result} holdings={holdingsIndex} taken={takenMap} asOf={asOf} today={todayIso} onBack={onBack} onUpdate={onUpdate} onDelete={onDelete} />;
+  }
+  if (goal.type === "retirement" || !isPlan) {
+    return (
+      <div className="gx-root"><GoalsStyle />
+        <div className="gx-soft" style={{ fontSize: 14, minHeight: 32, display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}><button type="button" className="gx-link" data-testid="goal-back" onClick={onBack}>Goals</button><span aria-hidden="true">/</span><span>{goal.name}</span></div>
+        <LegacyGoalCard goal={goal} result={result} portfolioInvested={portfolioInvested} accentColor={accentColor} onUpdate={onUpdate} confirmingDelete={confirmingDelete} onAskDelete={onAskDelete} onCancelDelete={onCancelDelete} onDelete={onDelete} />
+      </div>
+    );
+  }
+  const typeOptions = ["education", "marriage", "house", "car", "custom"].map((k) => ({ value: k, label: GOAL_TYPE_DEFAULTS[k].label }));
+  return (
+    <GoalDetail goal={goal} result={result} holdings={holdingsIndex} taken={takenMap} asOf={asOf} today={todayIso} typeOptions={typeOptions} onBack={onBack} onUpdate={onUpdate} onDelete={onDelete}
+      h={{ computeMath: computeGoalMath, targetDateOf: computeGoalTargetDate, monthsBetween }} />
+  );
+}
+
+function LegacyGoalCard({ goal, result, portfolioInvested, accentColor, onUpdate, confirmingDelete, onAskDelete, onCancelDelete, onDelete }) {
+  const math = computeGoalMath(goal.costToday, goal.inflationRate, goal.returnRate, goal.yearsToGoal, goalMathOpts(goal));
   const pctFunded = math.targetCorpus > 0 ? Math.min(100, (result.trackedCurrentValue / math.targetCorpus) * 100) : 0;
   const typeLabel = GOAL_TYPE_DEFAULTS[goal.type]?.label || goal.type;
+  // C8: the plain-words reading (on track or behind, the split, the what-ifs) belongs to goals that grow over years.
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const monthsLeft = monthsBetween(todayIso, computeGoalTargetDate(goal));
+  const isPlan = goal.type !== "emergency" && goal.type !== "shortterm" && !(goal.fundingMethod) && Number(goal.costToday) > 0 && Number(goal.returnRate) > 0 && monthsLeft > 0;
+  const verdict = isPlan ? goalVerdict({ target: math.targetCorpus, current: result.trackedCurrentValue, sipMonthly: Number(goal.sipPlannedMonthly) || 0, stepUpPct: goal.sipStepUpPct, returnPct: goal.returnRate, months: monthsLeft }) : null;
+  const isRetirementGoal = goal.type === "retirement" && !!goal.retirement;
+  // A retirement goal keeps its rates and the pot in step with the retirement block: changing a rate re-works the plan.
+  const onUpdateGoal = isRetirementGoal ? (patch) => {
+    if ("inflationRate" in patch || "returnRate" in patch) onUpdate({ ...patch, ...retirementPatch(goal, { inflationPct: "inflationRate" in patch ? patch.inflationRate : goal.inflationRate, returnBeforePct: "returnRate" in patch ? patch.returnRate : goal.returnRate }) });
+    else onUpdate(patch);
+  } : onUpdate;
+  const split = isPlan ? targetSplit({ costToday: goal.costToday, target: math.targetCorpus, sipRequired: math.sipRequired, months: Math.round((goal.yearsToGoal || 0) * 12), amountBasis: goal.amountBasis }) : null;
 
   return (
-    <div style={{ border: "1px solid var(--line)", borderLeft: `4px solid ${accentColor || "var(--line)"}`, borderRadius: 8, padding: 16, background: "var(--card)" }}>
+    <div data-testid="goal-card" data-state={goal.state || "active"} style={{ opacity: goal.state === "paused" ? 0.75 : 1, border: "1px solid var(--line)", borderLeft: `4px solid ${accentColor || "var(--line)"}`, borderRadius: 8, padding: 16, background: "var(--card)" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, marginBottom: 10 }}>
         <div>
           <div style={{ fontFamily: "'Fraunces', serif", fontSize: 16, fontWeight: 600, color: accentColor || "var(--ink)" }}>{goal.name}</div>
@@ -17629,6 +21154,13 @@ function GoalCard({ goal, result, portfolioInvested, accentColor, onUpdate, conf
         })()}
       </div>
 
+      {verdict && goal.state !== "paused" && goal.state !== "achieved" && <GoalVerdict verdict={verdict} hasPlan={Number(goal.sipPlannedMonthly) > 0 || result.trackedCurrentValue > 0} />}
+      {isRetirementGoal && <RetirementSummary goal={goal} onUpdate={onUpdate} />}
+      {split && <TargetSplit split={split} target={math.targetCorpus} />}
+      {isPlan && <PathChart goal={goal} target={math.targetCorpus} months={monthsLeft} current={result.trackedCurrentValue} />}
+      {Number(goal.returnRate) > 0 && <GoalAssumptions goal={goal} onUpdate={onUpdateGoal} note={goalMathNote(goal.returnRate, goal.sipStepUpPct)} />}
+      {isPlan && !isRetirementGoal && <AmountBasis goal={goal} onUpdate={onUpdate} />}
+
       {result.sipShortfall > 0 && (
         <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 11.5, padding: "8px 10px", marginBottom: 10, border: "1px solid var(--ochre)", borderRadius: 6 }}>
           <AlertCircle size={13} color="var(--ochre)" style={{ marginTop: 1, flexShrink: 0 }} />
@@ -17663,6 +21195,9 @@ function GoalCard({ goal, result, portfolioInvested, accentColor, onUpdate, conf
           </div>
         )}
       </details>
+      {isPlan && <YearlyIncrease goal={goal} target={math.targetCorpus} months={monthsLeft} onUpdate={onUpdate} />}
+      {isPlan && <WhatIf goal={goal} target={math.targetCorpus} months={monthsLeft} />}
+      <GoalStateControls goal={goal} today={todayIso} onUpdate={onUpdate} />
     </div>
   );
 }
@@ -17677,24 +21212,45 @@ function GoalCard({ goal, result, portfolioInvested, accentColor, onUpdate, conf
  *  when the person doesn't already know a reasonable today's-cost figure - always
  *  described as a rough starting point to review and adjust, with its exact scope
  *  (what's included) always stated, never left ambiguous. */
-function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assignedElsewhere, averageMonthlyExpense, onCancel, onCreate }) {
+function GoalWizard({ seed, accounts = [], spendGroups = [], apiKey, portfolioInvested, tracking, holdingsIndex, assignedElsewhere, takenMap = {}, asOf = "", averageMonthlyExpense, existing = null, profileAge = null, profileRetireAge = null, retirementGoal = null, onOpenGoal, onCancel, onCreate }) {
+  const ex = existing; // a Short-term goal being edited: every answer starts from what it already holds
   const [step, setStep] = useState(0);
-  const [name, setName] = useState("");
-  const [type, setType] = useState("education");
-  const [yearsToGoal, setYearsToGoal] = useState("10");
+  const [name, setName] = useState(ex ? ex.name : "");
+  const retirementTaken = !ex && !!retirementGoal; // there is one retirement: a second is not offered until it is archived or deleted
+  const [type, setType] = useState(ex ? ex.type : ((seed && seed.type && !(retirementTaken && seed.type === "retirement") && seed.type) || "education"));
+  const [yearsToGoal, setYearsToGoal] = useState(seed && seed.years ? String(seed.years) : "10");
   const [monthsToGoal, setMonthsToGoal] = useState("6");
   const [emergencyMonths, setEmergencyMonths] = useState("6");
-  const [costToday, setCostToday] = useState("");
+  const [costToday, setCostToday] = useState(ex && ex.costToday ? String(ex.costToday) : "");
   const [costIsEstimate, setCostIsEstimate] = useState(false);
   const [estimateDescription, setEstimateDescription] = useState("");
   const [estimating, setEstimating] = useState(false);
   const [estimateError, setEstimateError] = useState(null);
-  const [inflationRate, setInflationRate] = useState(String(GOAL_TYPE_DEFAULTS.education.inflationRate));
+  const [inflationRate, setInflationRate] = useState(String(GOAL_TYPE_DEFAULTS[(seed && seed.type && !(retirementTaken && seed.type === "retirement") && seed.type) || "education"].inflationRate));
   const [returnRate, setReturnRate] = useState("12");
-  const [manualLumpsumAllocation, setManualLumpsumAllocation] = useState("");
-  const [sipPlannedMonthly, setSipPlannedMonthly] = useState("");
-  const [sipStartDate, setSipStartDate] = useState(new Date().toISOString().slice(0, 10));
-  const [assignedKeys, setAssignedKeys] = useState(new Set());
+  // A4: has the person typed the rate (then it is theirs) or is it still the app's suggestion (the card then says "Assumed")?
+  const [inflationTyped, setInflationTyped] = useState(false);
+  const [returnTyped, setReturnTyped] = useState(false);
+  // C8: retirement is planned in its own way (three confirmations, then the pot); the fields it asks for are kept here as text.
+  const [retForm, setRetForm] = useState(() => ({
+    age: profileAge !== null && profileAge !== undefined ? String(profileAge) : "", retireAge: profileRetireAge ? String(profileRetireAge) : (profileAge && seed && seed.years ? String(Math.round(profileAge + seed.years)) : "60"), planAge: "90",
+    monthlySpend: averageMonthlyExpense > 0 ? String(Math.round(averageMonthlyExpense / 1000) * 1000 || Math.round(averageMonthlyExpense)) : "", endingPayments: "", excludeEnding: false, lifestyle: "",
+    inflationPct: "8", returnBeforePct: "12", returnAfterPct: "8", cushion: "medium", saved: "", stepUp: "", rent: "", onceCost: "", onceLabel: "", onceAge: "",
+  }));
+  const [amountBasis, setAmountBasis] = useState("today"); // C8: is the cost today's price or the price on the date (G3)?
+  const [stepUp, setStepUp] = useState(0); // optional yearly raise of the monthly amount, off unless chosen (D8)
+  const [lump, setLump] = useState(0); // new money planned for today (lumpsumPlanned, 787)
+  const [monthly, setMonthly] = useState(0); // the monthly amount planned (an optional intention; the verdict starts from the tagged value)
+  const [tags, setTags] = useState({}); // holdings already kept for this goal, {key: percent} (787); money the person holds is tagged, not typed
+  const [assignedKeys, setAssignedKeys] = useState(new Set(ex ? (ex.assignedInstrumentKeys || []) : []));
+  const [dueDate, setDueDate] = useState(ex ? computeGoalTargetDate(ex) : ""); // a Short-term goal's own due date (#219); blank = the months-away answer decides
+  const [fundingMethod, setFundingMethod] = useState(ex ? (ex.fundingMethod || "investments") : "investments");
+  const [reserveMonthly, setReserveMonthly] = useState(ex && ex.reserveMonthly ? String(ex.reserveMonthly) : "");
+  const [payFromAccountId, setPayFromAccountId] = useState(ex && ex.payFromAccountId ? ex.payFromAccountId : "");
+  const [spendGroup, setSpendGroup] = useState(ex && ex.spendGroup ? ex.spendGroup : "");
+  const [alreadySetAside, setAlreadySetAside] = useState(ex && ex.reserveAlready ? String(ex.reserveAlready) : "");
+  const [emergencyCash, setEmergencyCash] = useState(ex && ex.emergencyCash ? String(ex.emergencyCash) : "");
+  const [alreadyWhere, setAlreadyWhere] = useState("bank"); // "bank" counts as reserved cash; "investments" is not a cash reserve (#221)
 
   const isEmergency = type === "emergency";
   const isMonthsBased = !!GOAL_TYPE_DEFAULTS[type]?.isMonthsBased; // Emergency fund + Short-term goal — asked in months, not years
@@ -17711,6 +21267,7 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
   function selectType(t) {
     setType(t);
     setInflationRate(String(GOAL_TYPE_DEFAULTS[t].inflationRate));
+    setInflationTyped(false);
   }
 
   async function handleEstimate() {
@@ -17779,18 +21336,26 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
     }
   }
 
-  const monthsVal = parseFloat(monthsToGoal) || 0;
+  const isShortTerm = type === "shortterm";
+  // One place per goal (no split): money already set aside that sits in investments makes this an investments-funded goal.
+  const alreadyInInvestments = fundingMethod === "reserve" && parseAmountStr(alreadySetAside) > 0 && alreadyWhere === "investments";
+  const effMethod = alreadyInInvestments ? "investments" : fundingMethod;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const dueValid = isShortTerm && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) && dueDate > todayIso;
+  const monthsFromDue = dueValid ? Math.max(1, Math.round((new Date(dueDate + "T00:00:00Z") - new Date(todayIso + "T00:00:00Z")) / (30.44 * 86400000))) : 0;
+  const monthsVal = dueValid ? monthsFromDue : (parseFloat(monthsToGoal) || 0);
   const emergencyMonthsVal = parseFloat(emergencyMonths) || 6;
-  const years = isEmergency ? emergencyMonthsVal / 12 : (isMonthsBased ? monthsVal / 12 : (parseFloat(yearsToGoal) || 0));
-  const cost = parseAmountStr(costToday);
-  const inflation = parseFloat(inflationRate) || 0;
-  const returnR = parseFloat(returnRate) || 0;
+  const isRetirement = type === "retirement" && !ex;
+  const retInput = isRetirement ? retirementInputFromForm(retForm) : null;
+  const retOk = isRetirement && retInput.age > 0 && retInput.retireAge > retInput.age && retInput.monthlySpendToday > 0;
+  const retPlan = retOk ? planRetirementInput(retInput) : null;
+  const years = isRetirement ? (retOk ? retPlan.yearsToGo : 0) : isEmergency ? emergencyMonthsVal / 12 : (isMonthsBased ? monthsVal / 12 : (parseFloat(yearsToGoal) || 0));
+  const cost = isRetirement ? (retPlan ? retPlan.chosen.pot : 0) : parseAmountStr(costToday);
+  const inflation = isRetirement ? retInput.inflationPct : parseFloat(inflationRate) || 0;
+  const returnR = isRetirement ? retInput.returnBeforePct : parseFloat(returnRate) || 0;
   const emergencyTarget = Math.round(emergencyMonthsVal * averageMonthlyExpense * 100) / 100;
-  const math = !isEmergency && cost > 0 && years > 0 ? computeGoalMath(cost, inflation, returnR, years) : null;
-
-  const unallocated = Math.max(0, portfolioInvested - tracking.totalManualRequested);
-  const manualAmt = parseAmountStr(manualLumpsumAllocation);
-  const manualExceedsHeadroom = manualAmt > unallocated + 0.01;
+  const stepUpPct = stepUp > 0 ? stepUp : 0;
+  const math = !isEmergency && cost > 0 && years > 0 ? computeGoalMath(cost, inflation, returnR, years, { amountBasis: isRetirement ? "onDate" : amountBasis, stepUpPct: isRetirement ? retInput.stepUpPct : stepUpPct }) : null;
 
   // Emergency Fund skips both Cost and Assumptions (target comes from average expense
   // × months, no cost-entry or return assumption needed). Any other fund-specific goal
@@ -17798,11 +21363,10 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
   // under a year) still needs a cost entered, but skips Assumptions — a fund-specific
   // goal tracks real holding performance directly, an assumed return rate doesn't apply.
   const skipCostStep = isEmergency;
-  const skipAssumptionsStep = isEmergency || isFundSpecific;
-  const stepLabels = ["What & when"];
-  if (!skipCostStep) stepLabels.push("Cost today");
-  if (!skipAssumptionsStep) stepLabels.push("Assumptions");
-  stepLabels.push("Funding");
+  const skipAssumptionsStep = true; // the two assumptions now sit with the numbers, beside the live result
+  const stepLabels = ["What it is for"];
+  if (!skipCostStep) stepLabels.push(isRetirement ? "Your retirement" : "The numbers");
+  stepLabels.push(isFundSpecific ? "Funding" : "Money for this goal");
   const steps = stepLabels;
   let stepCursor = 1;
   const costStepIndex = skipCostStep ? -1 : stepCursor++;
@@ -17810,7 +21374,7 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
   const fundingStepIndex = stepCursor;
 
   function canProceed() {
-    if (step === 0) return name.trim().length > 0 && (isEmergency ? emergencyMonthsVal > 0 : isMonthsBased ? monthsVal > 0 : years > 0);
+    if (step === 0) return name.trim().length > 0 && (isRetirement ? true : isEmergency ? emergencyMonthsVal > 0 : isMonthsBased ? monthsVal > 0 : years > 0);
     if (step === costStepIndex) return cost > 0;
     if (step === assumptionsStepIndex) return inflation >= 0 && returnR >= 0;
     return true;
@@ -17821,6 +21385,7 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
       onCreate({
         name: name.trim(), type, yearsToGoal: years, emergencyMonths: emergencyMonthsVal,
         assignedInstrumentKeys: [...assignedKeys],
+        emergencyCash: parseAmountStr(emergencyCash) || 0,
       });
       return;
     }
@@ -17828,34 +21393,75 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
       onCreate({
         name: name.trim(), type, yearsToGoal: years, costToday: cost, costIsEstimate,
         inflationRate: 0, returnRate: 0,
-        assignedInstrumentKeys: [...assignedKeys],
+        assignedInstrumentKeys: effMethod === "investments" || !isShortTerm ? [...assignedKeys] : [],
+        ...(isShortTerm ? {
+          fundingMethod: effMethod, spendGroup: spendGroup || null,
+          targetDate: dueValid ? dueDate : null,
+          reserveMonthly: effMethod === "reserve" ? (parseAmountStr(reserveMonthly) || Math.ceil(cost / Math.max(1, monthsVal))) : 0,
+          reserveAlready: effMethod === "reserve" ? Math.min(cost, parseAmountStr(alreadySetAside) || 0) : 0,
+          payFromAccountId: effMethod === "account" ? (payFromAccountId || null) : null,
+        } : {}),
+      });
+      return;
+    }
+    if (isRetirement) {
+      // The pot at the chosen cushion is the amount wanted on the date; the rest of the plan is kept in the retirement block so it can be worked out again.
+      const { block } = retirementBlock(retInput);
+      onCreate({
+        name: name.trim(), type, yearsToGoal: years, costToday: cost, costIsEstimate: false,
+        inflationRate: inflation, returnRate: returnR, amountBasis: "onDate", sipStepUpPct: retInput.stepUpPct > 0 ? retInput.stepUpPct : undefined,
+        inflationIsSuggested: retForm.inflationPct === "8", returnIsSuggested: retForm.returnBeforePct === "12", returnChoice: returnChoiceFor(returnR), retirement: block,
+        lumpsumPlanned: lump, sipPlannedMonthly: monthly, ...tagPatch(tags),
       });
       return;
     }
     onCreate({
       name: name.trim(), type, yearsToGoal: years, costToday: cost, costIsEstimate,
       inflationRate: inflation, returnRate: returnR,
-      manualLumpsumAllocation: Math.min(manualAmt, unallocated),
-      sipPlannedMonthly: parseAmountStr(sipPlannedMonthly),
-      sipStartDate: parseAmountStr(sipPlannedMonthly) > 0 ? sipStartDate : null,
+      amountBasis, sipStepUpPct: stepUpPct > 0 ? stepUpPct : undefined, inflationIsSuggested: !inflationTyped, returnIsSuggested: !returnTyped, returnChoice: returnChoiceFor(returnR),
+      lumpsumPlanned: lump, sipPlannedMonthly: monthly, ...tagPatch(tags),
     });
   }
 
+  // The live result of the long-term path: worked out from the answers so far, shown beside the numbers and again at the last step.
+  const longPath = !isEmergency && !isRetirement && !isFundSpecific;
+  const wd = { cost, years, inflation, returnR, stepUp: stepUpPct, amountBasis, lump, monthly };
+  const wp = longPath ? wizardPlan({ cost, amountBasis, inflation, returnR, years, lump, monthly, stepUpPct, tags, holdings: holdingsIndex || [], todayIso, h: { computeMath: computeGoalMath, goalTargetDate } }) : null;
+  const wset = {
+    cost: (v) => { setCostToday(v > 0 ? String(v) : ""); setCostIsEstimate(false); }, amountBasis: setAmountBasis, years: (v) => setYearsToGoal(String(v)), lump: setLump, monthly: setMonthly, stepUp: setStepUp,
+    inflation: (v) => { setInflationRate(String(v)); setInflationTyped(true); }, returnR: (v) => { setReturnRate(String(v)); setReturnTyped(true); },
+  };
+  const applyFix = (f) => { if ("lump" in f) setLump(f.lump); if ("monthly" in f) setMonthly(f.monthly); if ("stepUp" in f) setStepUp(f.stepUp); };
+  const typeLabel = GOAL_TYPE_DEFAULTS[type]?.label || "";
+  const lastStep = step >= steps.length - 1;
+
   return (
-    <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 18 }}>
-        <button className="bw-btn ghost small" onClick={onCancel}><X size={12} /> Cancel</button>
-        <div style={{ fontSize: 12, color: "var(--ink-soft)" }}>Step {step + 1} of {steps.length}: {steps[step]}</div>
+    <div className="gx-root" data-testid="goal-wizard"><GoalsStyle />
+     <div style={{ maxWidth: 1240, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
+      <div className="gx-soft" style={{ fontSize: 14, minHeight: 32, display: "flex", alignItems: "center", gap: 8 }}>
+        <button type="button" className="gx-link" data-testid="wiz-cancel" onClick={onCancel}>Goals</button><span aria-hidden="true">/</span><span>{ex ? "Edit goal" : "New goal"}</span>
+        <span style={{ marginLeft: "auto" }}><button type="button" className="gx-link" data-testid="wiz-cancel-link" onClick={onCancel}>Cancel</button></span>
       </div>
+      <header>
+        <h1 className="gx-serif" style={{ fontSize: 32, lineHeight: 1.15 }}>{ex ? "Edit goal" : "New goal"}</h1>
+        <ol aria-label="Steps" data-testid="wiz-steps" style={{ listStyle: "none", margin: "12px 0 0", padding: 0, display: "flex", flexWrap: "wrap", gap: "8px 10px" }}>
+          {steps.map((l, i) => (
+            <li key={l} data-testid="wiz-step" data-on={i === step ? "1" : "0"} aria-current={i === step ? "step" : undefined} style={{ borderRadius: 999, padding: "6px 14px", fontSize: 14, fontWeight: 500, background: i === step ? "var(--g-teal)" : i < step ? "var(--g-ok)" : "var(--g-read)", color: i === step ? "#fff" : i < step ? "var(--g-teal-d)" : "var(--g-soft)" }}>{i + 1}  {l}{i < step ? " · done" : ""}</li>
+          ))}
+        </ol>
+      </header>
 
       {step === 0 && (
-        <div>
+        <div className="gx-card">
           <h2 className="bw-h2">What are you saving for?</h2>
           <div className="bw-field">
             <label>Goal type</label>
-            <select value={type} onChange={(e) => selectType(e.target.value)}>
-              {Object.entries(GOAL_TYPE_DEFAULTS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            <select value={type} disabled={!!ex} onChange={(e) => selectType(e.target.value)}>
+              {Object.entries(GOAL_TYPE_DEFAULTS).map(([k, v]) => <option key={k} value={k} disabled={k === "retirement" && retirementTaken}>{v.label}{k === "retirement" && retirementTaken ? " (you already have one)" : ""}</option>)}
             </select>
+            {retirementTaken && (
+              <p className="gx-soft" data-testid="wiz-ret-taken" style={{ fontSize: 14, marginTop: 6 }}>You already have a retirement goal ({retirementGoal.name || "Retirement"}). <button type="button" className="gx-link" data-testid="wiz-ret-open" onClick={() => onOpenGoal && onOpenGoal(retirementGoal.id)}>Open it to change it</button>. If you archive or delete it, you can start a new one.</p>
+            )}
           </div>
           <div className="bw-field">
             <label>Give it a name</label>
@@ -17870,19 +21476,31 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
                   Target: {inr(emergencyTarget)} ({emergencyMonthsVal} × {inr(averageMonthlyExpense)}/month average expense)
                 </p>
               )}
+              <label style={{ marginTop: 10 }}>Bank cash set aside for this goal (optional)</label>
+              <input data-testid="goal-emergency-cash" type="text" inputMode="decimal" value={emergencyCash} onChange={(e) => setEmergencyCash(e.target.value)} placeholder="e.g. 200000" />
+              <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "5px 0 0" }}>Cash in your bank that you count as emergency money. It is kept out of the cash shown as free to use.</p>
             </div>
           ) : isMonthsBased ? (
             <div className="bw-field" style={{ maxWidth: 200 }}>
               <label>How many months away?</label>
               <input type="text" inputMode="decimal" value={monthsToGoal} onChange={(e) => setMonthsToGoal(e.target.value)} placeholder="e.g. 6" />
               <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "5px 0 0" }}>
-                Funded by assigning specific holdings — an arbitrage, liquid, or debt fund — not a portfolio-wide plan.
+                {isShortTerm ? "Or pick the exact date it is due, below." : "Funded by assigning specific holdings — an arbitrage, liquid, or debt fund — not a portfolio-wide plan."}
               </p>
+              {isShortTerm && (
+                <div style={{ marginTop: 8 }}>
+                  <label style={{ display: "block", fontSize: 11.5 }}>Due on (optional)</label>
+                  <input data-testid="goal-due-date" type="date" value={dueDate} min={todayIso} onChange={(e) => setDueDate(e.target.value)} />
+                </div>
+              )}
             </div>
+          ) : isRetirement ? (
+            <p data-testid="ret-when-note" style={{ fontSize: 12, color: "var(--ink-soft)" }}>When you want to stop working comes next, with your age.</p>
           ) : (
             <div className="bw-field" style={{ maxWidth: 200 }}>
               <label>How many years away?</label>
               <input type="text" inputMode="decimal" value={yearsToGoal} onChange={(e) => setYearsToGoal(e.target.value)} placeholder="e.g. 10" />
+              {years > 0 && <p data-testid="goal-date-line" style={{ fontSize: 11, color: "var(--ink-soft)", margin: "5px 0 0" }}>That is about {new Date(goalTargetDate(todayIso, years) + "T00:00:00Z").toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })}.</p>}
               {isFundSpecific && (
                 <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "5px 0 0" }}>
                   Due in under a year — this will be funded by assigning specific holdings, not a portfolio-wide plan.
@@ -17893,14 +21511,22 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
         </div>
       )}
 
-      {!isEmergency && step === costStepIndex && (
-        <div>
+      {isRetirement && step === costStepIndex && <div className="gx-card"><RetirementStep form={retForm} setForm={setRetForm} /></div>}
+
+      {!isEmergency && !isRetirement && isFundSpecific && step === costStepIndex && (
+        <div className="gx-card">
           <h2 className="bw-h2">What does this cost today?</h2>
           <p className="bw-lead">Enter today's cost directly if you know it, or describe the goal and let Gemini suggest a starting estimate — always review and adjust before continuing.</p>
           <div className="bw-field" style={{ maxWidth: 280 }}>
             <label>Cost today (₹)</label>
             <input type="text" inputMode="decimal" value={costToday}
               onChange={(e) => { setCostToday(e.target.value); setCostIsEstimate(false); }} placeholder="e.g. 2000000" />
+          </div>
+          <div data-testid="goal-basis-choice" style={{ margin: "4px 0 10px", fontSize: 12 }}>
+            <div style={{ marginBottom: 4 }}>Is this the price today, or the price you will pay on the date?</div>
+            <button type="button" data-testid="basis-today" className={amountBasis === "today" ? "bw-btn small" : "bw-btn ghost small"} onClick={() => setAmountBasis("today")}>Today's price</button>{" "}
+            <button type="button" data-testid="basis-ondate" className={amountBasis === "onDate" ? "bw-btn small" : "bw-btn ghost small"} onClick={() => setAmountBasis("onDate")}>Price on the date</button>
+            <div style={{ fontSize: 11, color: "var(--ink-soft)", marginTop: 4 }}>{amountBasis === "today" ? "We raise it each year for rising prices." : "We use it as it is, with no rise for prices."}</div>
           </div>
           <div style={{ border: "1px dashed var(--line)", borderRadius: 6, padding: 12, marginTop: 8 }}>
             <div className="bw-field">
@@ -17919,36 +21545,85 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
         </div>
       )}
 
-      {!isEmergency && step === assumptionsStepIndex && (
-        <div>
-          <h2 className="bw-h2">Assumptions</h2>
-          <p className="bw-lead">Defaults are a reasonable starting point for {GOAL_TYPE_DEFAULTS[type]?.label.toLowerCase()} — adjust if you have a stronger view.</p>
-          <div className="bw-grid2">
-            <div className="bw-field">
-              <label>Inflation rate (% per year)</label>
-              <input type="text" inputMode="decimal" value={inflationRate} onChange={(e) => setInflationRate(e.target.value)} />
-            </div>
-            <div className="bw-field">
-              <label>Expected return (% per year)</label>
-              <input type="text" inputMode="decimal" value={returnRate} onChange={(e) => setReturnRate(e.target.value)} />
-            </div>
+      {longPath && step === costStepIndex && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }}>
+          <WizardNumbers d={wd} set={wset} p={wp} typeLabel={typeLabel}
+            estimate={(
+              <div style={{ marginTop: 12, background: "var(--g-read)", borderRadius: 12, padding: 12 }} data-testid="wiz-estimate">
+                <label className="gx-lbl" htmlFor="wz-desc">Not sure what it costs? Describe it and get a rough estimate</label>
+                <div className="gx-fld" style={{ marginTop: 6 }}><input id="wz-desc" type="text" value={estimateDescription} onChange={(e) => setEstimateDescription(e.target.value)} placeholder="e.g. Tuition, boarding and living costs for a Master's in the US, for the full course" /></div>
+                <div className="gx-help">Say exactly what to include. Tuition only and tuition with living costs can be twice apart for study abroad.</div>
+                <div style={{ marginTop: 8 }}><button type="button" className="gx-btn" data-testid="wiz-estimate-go" onClick={handleEstimate} disabled={estimating}><Sparkles size={12} /> {estimating ? "Estimating…" : "Help me estimate"}</button></div>
+                {estimateError && <p style={{ fontSize: 13, color: "var(--g-ochre-t)", marginTop: 8 }}>{estimateError}</p>}
+              </div>
+            )}
+            checks={(() => { const w = goalChecks({ costToday: cost, returnPct: returnR, inflationPct: inflation, years, type }); return w.length ? <div data-testid="goal-checks" style={{ background: "var(--g-warn)", color: "var(--g-warn-t)", borderRadius: 12, padding: "10px 12px", marginTop: 10, fontSize: 14 }}>{w.map((t, i) => <div key={i}>{t}</div>)}<div style={{ marginTop: 4 }}>This is only a check. You can carry on.</div></div> : null; })()} />
+          <WizardResult p={wp} d={wd} todayIso={todayIso} onFix={applyFix} />
+        </div>
+      )}
+
+      {step === fundingStepIndex && isShortTerm && (
+        <div className="gx-card" data-testid="goal-funding-choice">
+          <h2 className="bw-h2">How will you pay for it?</h2>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 12 }}>
+            {Object.entries(FUNDING_METHODS).map(([k, label]) => (
+              <label key={k} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                <input type="radio" name="fundingMethod" data-testid={"funding-" + k} checked={fundingMethod === k} onChange={() => setFundingMethod(k)} /> {label}
+              </label>
+            ))}
           </div>
-          {math && (
-            <div style={{ border: "1px solid var(--line)", borderRadius: 6, padding: 14, marginTop: 10, background: "var(--card)" }}>
-              <div style={{ fontSize: 13, marginBottom: 8 }}>
-                In <strong>{years}</strong> years, this will cost about <strong>{inr(math.targetCorpus)}</strong> (today's {inr(cost)}, inflated at {inflation}%/year).
-              </div>
-              <div className="bw-summary-row">
-                <Stat label="One-time amount needed today" value={inr(math.lumpsumRequired)} color="var(--ink)" />
-                <Stat label="Or, a monthly investment (SIP)" value={inr(math.sipRequired)} color="var(--ink)" />
-              </div>
+          {fundingMethod === "reserve" && (<>
+            <div className="bw-field" style={{ maxWidth: 280 }}>
+              <label>Set aside each month (₹)</label>
+              <input data-testid="goal-reserve" type="text" inputMode="decimal" value={reserveMonthly} onChange={(e) => setReserveMonthly(e.target.value)} placeholder={cost > 0 && monthsVal > 0 ? String(Math.ceil(cost / monthsVal)) : "0"} />
+              <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "5px 0 0" }}>It stays in your bank balance. We count it as reserved, so it is not shown as free to use. The month you start counts as the first. Left blank, it is the cost spread over the months to go{cost > 0 && monthsVal > 0 ? ` (${inr(Math.ceil(cost / monthsVal))})` : ""}.</p>
+            </div>
+            <div className="bw-field" style={{ maxWidth: 280 }}>
+              <label>Already set aside (₹, optional)</label>
+              <input data-testid="goal-already" type="text" inputMode="decimal" value={alreadySetAside} onChange={(e) => setAlreadySetAside(e.target.value)} placeholder="0" />
+              {parseAmountStr(alreadySetAside) > 0 && (
+                <div style={{ marginTop: 6 }}>
+                  <label style={{ display: "block", fontSize: 11.5 }}>Where is it?</label>
+                  <select data-testid="goal-already-where" value={alreadyWhere} onChange={(e) => setAlreadyWhere(e.target.value)}>
+                    <option value="bank">In my bank accounts</option>
+                    <option value="investments">In investments</option>
+                  </select>
+                  {alreadyWhere === "investments" && (
+                    <p data-testid="goal-already-note" style={{ fontSize: 10.5, color: "var(--ochre)", margin: "5px 0 0" }}>Money in investments is not a cash reserve, so this goal will be funded from those holdings instead. Pick them below. The monthly set-aside is not used.</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </>)}
+          {fundingMethod === "account" && (
+            <div className="bw-field" style={{ maxWidth: 280 }}>
+              <label>Which account pays for it?</label>
+              <select data-testid="goal-account" value={payFromAccountId} onChange={(e) => setPayFromAccountId(e.target.value)}>
+                <option value="">Choose an account</option>
+                {accounts.filter((a) => a.type === "bank" && isOpen(a)).map((a) => <option key={a.id} value={a.id}>{a.nickname}</option>)}
+              </select>
+              <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "5px 0 0" }}>Nothing is held back. On the due date we check your cash covers it and tell you on Home if it may not.</p>
+            </div>
+          )}
+          <div className="bw-field" style={{ maxWidth: 280 }}>
+            <label>Which spending group is this? (optional)</label>
+            <select data-testid="goal-spend-group" value={spendGroup} onChange={(e) => setSpendGroup(e.target.value)}>
+              <option value="">None</option>
+              {spendGroups.map((g) => <option key={g} value={g}>{g}</option>)}
+            </select>
+            <p style={{ fontSize: 10.5, color: "var(--ink-soft)", margin: "5px 0 0" }}>A trip in Travel replaces Travel's usual allowance for that month instead of being counted on top of it.</p>
+          </div>
+          {effMethod === "investments" && (
+            <div data-testid="goal-holdings-pick">
+              <p className="bw-lead">Pick the holdings that fund it, an arbitrage, liquid or debt fund, say. You can change this anytime later.</p>
+              <HoldingsAssignmentPicker holdingsIndex={holdingsIndex} assignedKeys={assignedKeys} assignedElsewhere={assignedElsewhere} onToggle={toggleAssignedKey} />
             </div>
           )}
         </div>
       )}
 
-      {step === fundingStepIndex && isFundSpecific && (
-        <div>
+      {step === fundingStepIndex && isFundSpecific && !isShortTerm && (
+        <div className="gx-card">
           <h2 className="bw-h2">Which holdings fund this?</h2>
           <p className="bw-lead">
             Due in under a year, so this is funded by assigning specific holdings — an arbitrage, liquid, or debt
@@ -17965,45 +21640,44 @@ function GoalWizard({ apiKey, portfolioInvested, tracking, holdingsIndex, assign
       )}
 
       {step === fundingStepIndex && !isFundSpecific && (
-        <div>
-          <h2 className="bw-h2">How will you fund it?</h2>
-          <p className="bw-lead">
-            Use either or both. A lumpsum allocation claims a slice of your existing invested value — you have
-            {" "}{inr(unallocated)} unallocated right now. A SIP is a monthly plan; as your portfolio grows, real
-            invested money automatically gets credited toward it.
-          </p>
-          <div className="bw-grid2">
-            <div className="bw-field">
-              <label>Lumpsum allocation from existing investments (₹)</label>
-              <input type="text" inputMode="decimal" value={manualLumpsumAllocation} onChange={(e) => setManualLumpsumAllocation(e.target.value)} placeholder="0" />
-              {manualExceedsHeadroom && (
-                <p style={{ fontSize: 10.5, color: "var(--rust)", margin: "4px 0 0" }}>
-                  Only {inr(unallocated)} is unallocated — this will be capped at that.
-                </p>
-              )}
-            </div>
-            <div className="bw-field">
-              <label>Planned SIP (₹/month)</label>
-              <input type="text" inputMode="decimal" value={sipPlannedMonthly} onChange={(e) => setSipPlannedMonthly(e.target.value)} placeholder="0" />
-            </div>
-          </div>
-          {parseAmountStr(sipPlannedMonthly) > 0 && (
-            <div className="bw-field" style={{ maxWidth: 220 }}>
-              <label>SIP start date</label>
-              <input type="text" value={sipStartDate} onChange={(e) => setSipStartDate(e.target.value)} placeholder="YYYY-MM-DD" />
-            </div>
-          )}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 20, alignItems: "flex-start" }} data-testid="wiz-money">
+          <WizardMoney holdings={holdingsIndex || []} tags={tags} taken={takenMap} asOf={asOf} onTags={setTags}>
+            {isRetirement && (
+              <section className="gx-card" data-testid="wiz-ret-plan">
+                <h2 className="gx-serif" style={{ fontSize: 20 }}>What you plan to put in (optional)</h2>
+                <div className="gx-soft" style={{ fontSize: 14, margin: "2px 0 12px" }}>You can leave both empty and set them later on the goal page.</div>
+                <MoneyField id="wz-rlump" testid="wiz-ret-lump" label="Put in today (new money)" value={lump} onChange={setLump} />
+                <div style={{ height: 12 }} />
+                <MoneyField id="wz-rsip" testid="wiz-ret-sip" label="You put in each month" value={monthly} onChange={setMonthly} />
+              </section>
+            )}
+            <section className="gx-card" data-testid="wiz-recap">
+              <h2 className="gx-serif" style={{ fontSize: 20 }}>What we will save</h2>
+              <div className="gx-num" style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "6px 12px", fontSize: 14, marginTop: 8 }}>
+                <span className="gx-soft">Goal</span><b>{name.trim() || "Unnamed"}</b>
+                <span className="gx-soft">{amountBasis === "onDate" || isRetirement ? "Amount on the date" : "Cost today"}</span><b>{inr(cost)}</b>
+                <span className="gx-soft">Needed in</span><b>{Math.round(years * 10) / 10} years</b>
+                <span className="gx-soft">Prices rise</span><b>{inflation}% a year{!isRetirement && !inflationTyped ? " (our suggestion)" : ""}</b>
+                <span className="gx-soft">Your money grows</span><b>{returnR}% a year{!isRetirement && !returnTyped ? " (our suggestion)" : ""}</b>
+                <span className="gx-soft">Put in today</span><b>{inr(lump)}</b>
+                <span className="gx-soft">Put in each month</span><b>{inr(monthly)}{stepUpPct > 0 ? `, raised ${stepUpPct}% a year` : ""}</b>
+              </div>
+              <div className="gx-help">{isRetirement ? "Go back a step to change your retirement numbers." : "Go back a step to change any of these. You can change everything later on the goal page."} The goal starts today: you do not need to give a start date.</div>
+            </section>
+          </WizardMoney>
+          {longPath && <WizardResult p={wp} d={wd} todayIso={todayIso} onFix={applyFix} />}
         </div>
       )}
 
-      <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
-        {step > 0 && <button className="bw-btn ghost" onClick={() => setStep((s) => s - 1)}>Back</button>}
-        {step < steps.length - 1 ? (
-          <button className="bw-btn" disabled={!canProceed()} onClick={() => setStep((s) => s + 1)}>Continue</button>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+        {step > 0 && <button type="button" className="gx-btn" data-testid="wiz-back" onClick={() => setStep((s) => s - 1)}>Back</button>}
+        {!lastStep ? (
+          <button type="button" className="gx-btn pri" data-testid="wiz-next" disabled={!canProceed()} onClick={() => setStep((s) => s + 1)}>Continue</button>
         ) : (
-          <button className="bw-btn" onClick={handleCreate}><Check size={14} /> Create goal</button>
+          <button type="button" className="gx-btn pri" data-testid="goal-create" onClick={handleCreate}><Check size={14} /> {ex ? "Save changes" : "Create goal"}</button>
         )}
       </div>
+     </div>
     </div>
   );
 }
@@ -18198,7 +21872,7 @@ function TransactionsZone({ scoped, accounts, accountName }) {
                   <td>{t.description}</td>
                   <td>
                     {t.category ? (
-                      <span className="bw-pill" style={{ background: PALETTE[pillClass(t.category, t.subCategory, t.frequencyClass)] || "#9C8F78", fontSize: 10 }}>
+                      <span className="bw-pill" style={{ background: PALETTE[pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t))] || "#9C8F78", fontSize: 10 }}>
                         {t.category}{t.subCategory ? ` / ${t.subCategory}` : ""}
                       </span>
                     ) : <span style={{ fontSize: 10.5, color: "var(--rust)" }}>Uncategorized</span>}
@@ -18235,11 +21909,7 @@ function Stat({ label, value, color, hint, labelInfo }) {
 /* determine which pre-computed data bundle backs it, never its wording.  */
 /* ---------------------------------------------------------------------- */
 
-const CATEGORY_LABELS = {
-  "Expense-Fixed": "Fixed expenses",
-  "Expense-Variable-Household": "Variable — Household",
-  "Expense-Variable-Personal": "Variable — Personal",
-};
+const CATEGORY_LABELS = Object.fromEntries(EXPENSE_LINE_KEYS.map((k) => [k, expenseLineLabel(k)]));
 
 /** The Analyst / Personal CFO chat screen, shared by both personas (distinguished
  *  purely by the persona prop and its own thread/prompt filtering). Every question
@@ -18253,7 +21923,394 @@ const CATEGORY_LABELS = {
  *  numbers, never invented. The user's message and a "thinking" placeholder both
  *  appear in the thread immediately, before the API call resolves, so it reads as a
  *  live chat rather than a form-then-wait interaction. */
-function PersonaChatScreen({ persona, transactions, accounts, holdingSnapshots, goals, merchantAliases, chatThreads, setChatThreads, savedPrompts, setSavedPrompts, effectiveTier, showToast }) {
+/** One "Ask about your money" screen (backlog #42, step 2). The person types in their own words; a router (local rules first, then a small
+ *  AI step that sees only the question and category names) picks the kind of question and the voice - Explain (the Analyst prompt) or Decide
+ *  (the Money Coach prompt). Built-in and saved prompts skip the router. Every answer carries "What was sent": the real prompt, as sent. */
+/** Ask by components (#176 step 6): component chips, starter questions marked Instant or AI, Browse all, and a sentence builder.
+ *  Everything picked here is already a cell, so no placing call is needed. */
+const PERIOD_COMPS = ["spending", "income", "savings", "channels", "accounts", "forecast"];
+function AskPicker({ catalogue, onRun, signals }) {
+  const [comp, setComp] = useState(null), [picks, setPicks] = useState({}), [browse, setBrowse] = useState(false);
+  const [b, setB] = useState({ component: "spending", category: "", period: "", lens: "" });
+  if (!catalogue) return null;
+  const cats = ((catalogue.components.find((c) => c.id === "spending") || {}).scopes || {}).categories || [];
+  const periods = (forecast) => catalogue.periods.filter((p) => p.available && p.id.startsWith("next_") === forecast);
+  const tag = (kind) => <span data-testid="ask-kind" style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.05em", marginLeft: 6, padding: "1px 5px", borderRadius: 8, border: "1px solid var(--line)", color: kind === "instant" ? "var(--teal)" : "var(--ink-soft)" }}>{kind === "instant" ? "Instant" : "AI"}</span>;
+  const run = (q, pk) => { const r = cellOf(q, pk, catalogue); if (!r || !r.cell) return; onRun(fillQuestion(q, pk, catalogue), r.cells, r.voice); };
+  const row = (q, key, reason) => {
+    const st = questionStatus(q, catalogue), pk = picks[q.id] || {}, needCat = q.slots && q.slots.includes("category"), needPer = q.slots && q.slots.includes("period");
+    const needAmt = q.slots && q.slots.includes("amount"), ready = st.usable && (!needCat || pk.category) && (!needAmt || Number(pk.amount) > 0);
+    return (
+      <div key={key || q.id} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", opacity: st.usable ? 1 : 0.5, padding: "4px 0" }}>
+        <button className="bw-btn ghost small" data-testid="ask-q" data-kind={st.kind} disabled={!ready} title={st.reason || (needCat && !pk.category ? "Pick a category first" : needAmt && !(Number(pk.amount) > 0) ? "Add the amount first" : "")} onClick={() => run(q, pk)}>{fillQuestion(q, pk, catalogue)}</button>
+        {tag(st.kind)}
+        {reason && <span data-testid="ask-q-reason" style={{ fontSize: 11, color: "var(--rust)" }}>{reason}</span>}
+        {st.usable && needCat && <select data-testid="ask-q-category" aria-label="Category" value={pk.category || ""} onChange={(e) => setPicks({ ...picks, [q.id]: { ...pk, category: e.target.value } })}><option value="">category…</option>{cats.map((c) => <option key={c} value={c}>{c}</option>)}</select>}
+        {st.usable && needAmt && <input data-testid="ask-q-amount" type="number" min="1" inputMode="numeric" aria-label="Amount in rupees" placeholder="₹ amount" value={pk.amount || ""} onChange={(e) => setPicks({ ...picks, [q.id]: { ...pk, amount: e.target.value } })} style={{ width: 110, padding: "3px 6px", fontSize: 12 }} />}
+        {st.usable && needPer && <select data-testid="ask-q-period" aria-label="Period" value={pk.period || q.period} onChange={(e) => setPicks({ ...picks, [q.id]: { ...pk, period: e.target.value } })}>{periods(false).map((p) => <option key={p.id} value={p.id}>{periodPhrase(p.id)}</option>)}</select>}
+        {!st.usable && <span style={{ fontSize: 11, color: "var(--ink-soft)" }}>{st.reason}</span>}
+      </div>
+    );
+  };
+  const suggested = rankQuestions(QUESTIONS, catalogue, signals).filter((x) => x.reason).slice(0, 3);
+  const bc = catalogue.components.find((c) => c.id === b.component), bUsable = bc && bc.status !== "empty" && bc.status !== "not_built";
+  const bLens = bc ? bc.lenses : [], bLensSel = b.lens && bLens.includes(b.lens) ? b.lens : bLens[0];
+  const bPeriodOn = PERIOD_COMPS.includes(b.component), bPeriods = periods(b.component === "forecast");
+  const bPeriod = bPeriodOn ? (bPeriods.find((p) => p.id === b.period) ? b.period : (bPeriods[0] || {}).id) : null;
+  const lensLabel = (id) => (catalogue.lenses.find((l) => l.id === id) || {}).label || id;
+  const buildAsk = () => {
+    const raw = { component: b.component, lens: bLensSel, period: bPeriod || undefined, ...(b.component === "spending" && b.category ? { category: b.category } : {}) };
+    const v = validatePlan({ cells: [raw], voice: ["can_i_afford", "should_i"].includes(bLensSel) ? "decide" : "explain" }, catalogue);
+    if (!v.cells[0]) return;
+    onRun("I want to ask about " + bc.label + (b.component === "spending" && b.category ? " (" + b.category + ")" : "") + (bPeriod ? " " + periodPhrase(bPeriod) : "") + ": " + lensLabel(bLensSel), [v.cells[0]], v.voice);
+  };
+  return (
+    <div data-testid="ask-picker" style={{ marginTop: 18, textAlign: "left" }}>
+      {suggested.length > 0 && <div data-testid="ask-suggested" style={{ marginBottom: 12 }}><div style={{ fontSize: 11, color: "var(--ink-soft)", marginBottom: 4 }}>Worth asking, from what your numbers show</div>{suggested.map((x) => row(x.q, "s" + x.q.id, x.reason))}</div>}
+      <div style={{ fontSize: 11, color: "var(--ink-soft)", marginBottom: 6 }}>Or pick what you want to ask about</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {catalogue.components.map((c) => { const bad = c.status === "empty" || c.status === "not_built"; return (
+          <button key={c.id} className="bw-reset" data-testid={"ask-comp-" + c.id} title={bad ? (c.why || "not available") : c.means} style={{ padding: "4px 10px", borderRadius: 14, border: "1px solid " + (comp === c.id ? "var(--teal)" : "var(--line)"), color: comp === c.id ? "var(--teal)" : "inherit", opacity: bad ? 0.5 : 1, fontSize: 12.5 }} onClick={() => { setComp(comp === c.id ? null : c.id); setBrowse(false); }}>{c.label}</button>
+        ); })}
+      </div>
+      {comp && <div data-testid="ask-starters" style={{ marginTop: 8 }}>{rankQuestions(questionsFor(comp), catalogue, signals).map((x) => row(x.q, null, x.reason))}</div>}
+      <button className="bw-btn ghost small" data-testid="ask-browse" style={{ marginTop: 10 }} onClick={() => { setBrowse(!browse); setComp(null); }}>{browse ? "Hide" : "Browse all " + QUESTIONS.length + " questions"}</button>
+      {browse && <div data-testid="ask-browse-list" style={{ marginTop: 8 }}>{catalogue.components.map((c) => { const qs = questionsFor(c.id); return qs.length ? <div key={c.id} style={{ marginBottom: 8 }}><div style={{ fontSize: 11, fontWeight: 600 }}>{c.label} ({qs.length})</div>{qs.map((q) => row(q, "b" + q.id))}</div> : null; })}</div>}
+      <div data-testid="ask-builder" style={{ marginTop: 14, fontSize: 13, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+        <span>I want to ask about</span>
+        <select data-testid="ask-builder-comp" aria-label="Component" value={b.component} onChange={(e) => setB({ component: e.target.value, category: "", period: "", lens: "" })}>{catalogue.components.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
+        {b.component === "spending" && <select data-testid="ask-builder-category" aria-label="Category" value={b.category} onChange={(e) => setB({ ...b, category: e.target.value })}><option value="">all</option>{cats.map((c) => <option key={c} value={c}>{c}</option>)}</select>}
+        {bPeriodOn && <select data-testid="ask-builder-period" aria-label="Period" value={bPeriod || ""} onChange={(e) => setB({ ...b, period: e.target.value })}>{bPeriods.map((p) => <option key={p.id} value={p.id}>{periodPhrase(p.id)}</option>)}</select>}
+        <span>:</span>
+        <select data-testid="ask-builder-lens" aria-label="What to find out" value={bLensSel} onChange={(e) => setB({ ...b, lens: e.target.value })}>{bLens.map((l) => <option key={l} value={l}>{lensLabel(l)}</option>)}</select>
+        <button className="bw-btn small" data-testid="ask-builder-go" disabled={!bUsable} title={bUsable ? "" : (bc && bc.why) || "not available"} onClick={buildAsk}>Ask</button>
+      </div>
+    </div>
+  );
+}
+
+function AskScreen({ loanInterest, transactions, accounts, holdingSnapshots, goals, merchantAliases, chatThreads, setChatThreads, savedPrompts, setSavedPrompts, effectiveTier, showToast, askFacts, netWorth, todayStr, seed, onSeedUsed }) {
+  const MODEL = "gemini-3.6-flash";
+  const [apiKey, setApiKeyLocal] = useState("");
+  const [activeThreadId, setActiveThreadId] = useState(null);
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState(null);
+  const [text, setText] = useState("");
+  const [mode, setMode] = useState("auto");
+  const [error, setError] = useState(null);
+  const [confirmingDeleteThread, setConfirmingDeleteThread] = useState(null);
+  const [sentOpen, setSentOpen] = useState({});
+  useEffect(() => { (async () => { setApiKeyLocal(await loadState("geminiApiKey", "")); })(); }, []);
+
+  const threads = [...chatThreads].sort((a, b) => b.createdAt - a.createdAt);
+  const activeThread = chatThreads.find((t) => t.id === activeThreadId);
+  const categoryOptions = useMemo(() => {
+    const keys = new Set(transactions.filter((t) => t.category === "Expense").map((t) => pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t))));
+    return [...keys].map((k) => ({ value: k, label: CATEGORY_LABELS[k] || k }));
+  }, [transactions]);
+  const accountOptions = accounts.map((a) => ({ value: a.id, label: a.nickname }));
+  const goalOptions = goals.map((g) => ({ value: g.id, label: g.name }));
+  const pack = useMemo(() => (askFacts ? buildCorePack(askFacts, netWorth, []) : null), [askFacts, netWorth]);
+  const catalogue = useMemo(() => (askFacts ? buildCatalogue(askFacts) : null), [askFacts]);
+  const packsFor = (cells) => ({ packs: cells.map((c) => buildPackFor(c.component, askFacts, c.period, c.scope)).filter(Boolean) });
+
+  function bundleForIntent(intent, params) {
+    if (intent === "category-spend") { const c = categoryOptions.find((o) => o.label === params.category); return { category: buildCategoryBundle(c ? c.value : params.category, transactions, merchantAliases) }; }
+    if (intent === "afford-amount") return { affordability: buildAffordabilityBundle(params.amount, transactions, accounts, holdingSnapshots, goals) };
+    if (intent === "goal-tracking") return { goal: buildGoalBundle(goals[0] ? goals[0].id : null, goals, accounts, holdingSnapshots) };
+    if (intent === "expenses-increased" || intent === "spending-more") return { expenseChange: buildExpenseChangeBundle(transactions) };
+    if (intent === "savings-rate-fell") return { savingsRate: buildSavingsRateBundle(transactions, loanInterest) };
+    if (intent === "cash-flow-changed") return { cashFlow: buildCashFlowChangeBundle(transactions, loanInterest) };
+    if (intent === "investing-consistency") return { investing: buildInvestingConsistencyBundle(accounts, holdingSnapshots) };
+    if (intent === "financial-leaks") return { leaks: buildFinancialLeaksBundle(transactions, merchantAliases) };
+    return { monthlySummary: buildMonthlySummaryBundle(transactions, merchantAliases, loanInterest) };
+  }
+  function bundleForPrompt(promptDef, resolvedValues) {
+    const bundle = {}, tokens = extractPlaceholderTokens(promptDef.template);
+    tokens.forEach((token) => {
+      const val = resolvedValues[token];
+      if (token === PLACEHOLDER_TYPES.category.token) bundle.category = buildCategoryBundle(val.value, transactions, merchantAliases);
+      if (token === PLACEHOLDER_TYPES.account.token) bundle.account = buildAccountBundle(val.value, accounts, transactions, holdingSnapshots);
+      if (token === PLACEHOLDER_TYPES.goal.token) bundle.goal = buildGoalBundle(val.value, goals, accounts, holdingSnapshots);
+      if (token === PLACEHOLDER_TYPES.amount.token) bundle.affordability = buildAffordabilityBundle(parseAmountStr(val.value), transactions, accounts, holdingSnapshots, goals);
+    });
+    if (tokens.length === 0 && INTENTS[promptDef.id]) Object.assign(bundle, bundleForIntent(promptDef.id, {}));
+    return bundle;
+  }
+
+  const seedDone = useRef(null);
+  useEffect(() => { // a question sent here from Home runs once, as soon as the key is known
+    if (!seed || !apiKey || seedDone.current === seed.id) return;
+    seedDone.current = seed.id; setActiveThreadId(null); askFree(seed.q, null, true); if (onSeedUsed) onSeedUsed();
+  }, [seed, apiKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const patch = (threadId, msgId, msg) => setChatThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, messages: t.messages.map((m) => (m.id === msgId ? { id: msgId, role: "assistant", timestamp: Date.now(), ...msg } : m)) } : t)));
+
+  /** Write the answer: build the prompt, call the model, fill references, check numbers (one retry), keep exactly what was sent. */
+  async function answer({ threadId, thinkingId, question, persona, intent, bundle, routeNote, routePromptSent, cells }) {
+    const cat = cells && catalogue ? catalogueForPrompt(catalogue, { scopes: false }) : null;
+    const prompt = buildPersonaPrompt(persona, question, bundle, pack, cat);
+    const sentPack = corePackFor(pack, bundle);
+    const broken = (bundle && bundle.packs ? bundle.packs : []).filter((x) => x.control && !x.control.ok);
+    if (broken.length) { patch(threadId, thinkingId, { note: "Not sent: the figures for " + broken.map((x) => x.component).join(", ") + " did not add up (" + broken.flatMap((x) => x.control.checks.filter((c) => !c.ok).map((c) => c.name + ": " + c.expected + " vs " + c.actual)).join("; ") + "). Nothing left your device.", persona, cells: cells || undefined }); return; }
+    const sent = { model: MODEL, route: routeNote, routePrompt: routePromptSent || null, prompt };
+    const opts = cat ? { catalogue: cat, needMore: true } : undefined;
+    const split = (st) => { const { need_more, ...rest } = st; return { rest, need_more }; };
+    try {
+      let { rest, need_more } = split(await callPersonaAnalysis(apiKey, MODEL, persona, question, bundle, pack, opts));
+      let fin = pack ? finalizeStructured(rest, sentPack, question, bundleNumbers(bundle)) : { structured: rest, ok: true, problems: {} };
+      if (!fin.ok) {
+        ({ rest, need_more } = split(await callPersonaAnalysis(apiKey, MODEL, persona, question, bundle, pack, opts)));
+        fin = finalizeStructured(rest, sentPack, question, bundleNumbers(bundle));
+      }
+      patch(threadId, thinkingId, { structured: fin.structured, persona, intent, verified: fin.ok, problems: fin.problems, sent, cells: cells || undefined, needMore: cat ? validateNeedMore(need_more, catalogue, cells) : undefined });
+    } catch (err) {
+      patch(threadId, thinkingId, { errorText: err.message || "Something went wrong getting an answer.", persona, sent, cells: cells || undefined });
+    }
+  }
+
+  /** Free text the local rules could not place: the AI places it on the catalogue, the app checks every part, then the answer is
+   *  worked out on the device (Instant) or written by the AI from the packs (Explain / Decide). */
+  async function planPath({ threadId, thinkingId, question, forcedPersona, fromHome }) {
+    const planText = planPrompt(question, catalogue, todayStr);
+    let v;
+    try { v = validatePlan(await callJsonModel(apiKey, MODEL, planText, PLAN_SCHEMA), catalogue); }
+    catch (err) { patch(threadId, thinkingId, { note: "I could not work out which part of your money this is about (" + (err.message || "the request failed") + "). Try again or pick a prompt.", persona: forcedPersona || "analyst" }); return; }
+    if (!v.cells.length) {
+      if (fromHome && pack) { await answer({ threadId, thinkingId, question, persona: forcedPersona || "analyst", intent: null, bundle: { basis: "Answer from CORE FACTS only; say plainly what they do not cover." }, routeNote: "Asked from Home: answered from your core facts." }); return; }
+      const bits = []; if (v.needsUser) bits.push(v.needsUser);
+      v.unavailable.forEach((u) => bits.push(u.label + " cannot be used yet: " + (u.why || "not available") + (u.how_to_add ? ". To add it: " + u.how_to_add : "") + "."));
+      patch(threadId, thinkingId, { note: bits.join(" ") || OUT_OF_SCOPE, persona: forcedPersona || "analyst" });
+      return;
+    }
+    const kind = forcedPersona ? (forcedPersona === "cfo" ? "decide" : "explain") : kindOf(v.cells, v.voice, catalogue);
+    const routeNote = "Placed on your data by a small AI step (question and catalogue only, no amounts): " + v.cells.map((c) => cellLabel(c, catalogue)).join(" + ") + (v.notes.length ? ". " + v.notes.join(" ") : "");
+    if (kind === "instant") {
+      const sections = v.cells.map((c) => instantAnswer(c, buildPackFor(c.component, askFacts, c.period, c.component === "spending" ? { ...(c.scope || {}), merchants: true } : c.scope)));
+      patch(threadId, thinkingId, { instant: sections, cells: v.cells, persona: "analyst", sent: { model: MODEL, route: routeNote, routePrompt: planText, prompt: null, instant: true } });
+      return;
+    }
+    await answer({ threadId, thinkingId, question, persona: kind === "decide" ? "cfo" : "analyst", intent: null, bundle: packsFor(v.cells), routeNote, routePromptSent: planText, cells: v.cells });
+  }
+
+  /** Same question, different cells (remove a chip, add a component, accept a suggestion, or "Explain this" on an instant answer). */
+  async function rerunCells(thread, msg, cells, persona) {
+    const idx = thread.messages.findIndex((m) => m.id === msg.id), q = thread.messages.slice(0, idx).reverse().find((m) => m.role === "user");
+    if (!q || !cells.length) return;
+    const thinkingId = uid("msg");
+    setChatThreads((prev) => prev.map((t) => (t.id === thread.id ? { ...t, messages: [...t.messages, { id: thinkingId, role: "assistant", pending: true, timestamp: Date.now() }] } : t)));
+    await answer({ threadId: thread.id, thinkingId, question: q.content, persona: persona || msg.persona || "analyst", intent: null, bundle: packsFor(cells), routeNote: "You changed what the answer is based on: " + cells.map((c) => cellLabel(c, catalogue)).join(" + "), cells });
+  }
+  async function runPicked(question, cells, voice) {
+    const cell = cells[0], forced = mode === "auto" ? null : mode;
+    const kind = forced ? (forced === "cfo" ? "decide" : "explain") : kindOf(cells, voice, catalogue);
+    if (kind !== "instant" && !apiKey) { setError("Add a Gemini API key in Upload → PDF (AI-assisted) first — this needs it to write the answer."); return; }
+    const { threadId, thinkingId } = openThread(question, forced || (kind === "decide" ? "cfo" : "analyst"));
+    const routeNote = "A question you picked, so no placing step: " + cells.map((c) => cellLabel(c, catalogue)).join(" + ");
+    if (kind === "instant") { patch(threadId, thinkingId, { instant: cells.map((c) => instantAnswer(c, buildPackFor(c.component, askFacts, c.period, c.component === "spending" ? { ...(c.scope || {}), merchants: true } : c.scope))), cells, persona: "analyst", sent: { model: MODEL, route: routeNote, routePrompt: null, prompt: null, instant: true } }); return; }
+    await answer({ threadId, thinkingId, question, persona: kind === "decide" ? "cfo" : "analyst", intent: null, bundle: packsFor(cells), routeNote, cells });
+  }
+  const signals = useMemo(() => (askFacts ? signalsOf(askFacts, (c, p) => buildPackFor(c, askFacts, p, null)) : []), [askFacts]);
+  const addCellFor = (compId) => { const comp = catalogue.components.find((c) => c.id === compId); return validatePlan({ cells: [{ component: compId, lens: comp.lenses[0] }] }, catalogue).cells[0]; };
+
+  function openThread(question, persona) {
+    const threadId = activeThreadId || uid("thread");
+    const userMessage = { id: uid("msg"), role: "user", content: question, timestamp: Date.now() };
+    const thinkingId = uid("msg");
+    setChatThreads((prev) => {
+      const msgs = [userMessage, { id: thinkingId, role: "assistant", pending: true, timestamp: Date.now() }];
+      if (prev.find((t) => t.id === threadId)) return prev.map((t) => (t.id === threadId ? { ...t, messages: [...t.messages, ...msgs] } : t));
+      return [...prev, { id: threadId, persona, title: question.slice(0, 60), createdAt: Date.now(), messages: msgs }];
+    });
+    setActiveThreadId(threadId); setError(null);
+    return { threadId, thinkingId };
+  }
+
+  async function askFree(questionText, forced, fromHome) {
+    const question = (questionText || "").trim();
+    if (!question) return;
+    if (!apiKey) { setError("Add a Gemini API key in Upload → PDF (AI-assisted) first — this needs it to write the answer."); return; }
+    setText("");
+    const forcedPersona = forced || (mode === "auto" ? null : mode);
+    const { threadId, thinkingId } = openThread(question, forcedPersona || "analyst");
+    const categories = categoryOptions.map((o) => o.label);
+    const route = await resolveRoute(question, { categories, today: todayStr, forcedPersona });
+    if (!route.intent && catalogue) { await planPath({ threadId, thinkingId, question, forcedPersona, fromHome }); return; }
+    if (!route.intent && fromHome && pack) { // a question that came from Home: answer from the core facts alone
+      await answer({ threadId, thinkingId, question, persona: route.persona, intent: null, bundle: { basis: "Answer from CORE FACTS only; say plainly what they do not cover." }, routeNote: "Asked from Home: no sorting step needed, answered from your core facts." });
+      return;
+    }
+    if (!route.intent) { patch(threadId, thinkingId, { note: OUT_OF_SCOPE, persona: route.persona }); return; }
+    if (route.needsAmount) { patch(threadId, thinkingId, { note: "How much? Add the amount, for example: Can I afford ₹50,000 right now?", persona: route.persona }); return; }
+    const routeNote = route.source === "ai" ? "Sorted by a small AI step (question and category names only): " + INTENTS[route.intent].label : "Sorted on this device by rules, nothing sent for this step: " + INTENTS[route.intent].label;
+    await answer({ threadId, thinkingId, question, persona: route.persona, intent: route.intent, bundle: bundleForIntent(route.intent, route.params), routeNote, routePromptSent: route.sent });
+  }
+
+  async function runResolvedPrompt(promptDef, resolvedValues) {
+    let question = promptDef.template;
+    Object.entries(resolvedValues).forEach(([token, val]) => { question = question.split(token).join(val.label); });
+    if (!apiKey) { setError("Add a Gemini API key in Upload → PDF (AI-assisted) first — this needs it to write the answer."); return; }
+    setPendingPrompt(null);
+    const persona = promptDef.persona || "analyst";
+    const { threadId, thinkingId } = openThread(question, persona);
+    await answer({ threadId, thinkingId, question, persona, intent: promptDef.id, bundle: bundleForPrompt(promptDef, resolvedValues), routeNote: "A prompt you picked: no sorting step." });
+  }
+
+  async function rerunAs(thread, msg, persona) {
+    const idx = thread.messages.findIndex((m) => m.id === msg.id);
+    const q = thread.messages[idx - 1];
+    if (!q || !msg.intent) return;
+    const thinkingId = uid("msg");
+    setChatThreads((prev) => prev.map((t) => (t.id === thread.id ? { ...t, messages: [...t.messages, { id: thinkingId, role: "assistant", pending: true, timestamp: Date.now() }] } : t)));
+    const route = await resolveRoute(q.content, { categories: categoryOptions.map((o) => o.label), forcedPersona: persona });
+    const routed = INTENTS[msg.intent] ? { intent: msg.intent, params: route.intent === msg.intent ? route.params : {} } : { intent: msg.intent, params: {} };
+    await answer({ threadId: thread.id, thinkingId, question: q.content, persona, intent: routed.intent, bundle: bundleForIntent(routed.intent, routed.params), routeNote: "You switched the voice to " + (persona === "cfo" ? "Decide" : "Explain") + "; same data." });
+  }
+
+  function deleteThread(id) { setChatThreads((prev) => prev.filter((t) => t.id !== id)); if (activeThreadId === id) setActiveThreadId(null); setConfirmingDeleteThread(null); }
+  const voiceName = (p) => (p === "cfo" ? "Decide" : "Explain");
+
+  return (
+    <div style={{ display: "flex", gap: 0, minHeight: 480 }}>
+      <div style={{ width: 210, borderRight: "1px solid var(--line)", paddingRight: 14, flexShrink: 0 }}>
+        <button className="bw-btn ghost small" onClick={() => setActiveThreadId(null)} style={{ marginBottom: 14, width: "100%", justifyContent: "flex-start" }}><Plus size={12} /> New chat</button>
+        <div style={{ fontSize: 10.5, color: "var(--ink-soft)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>Chats</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          {threads.map((t) => (
+            <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+              <button onClick={() => setActiveThreadId(t.id)} style={{ flex: 1, textAlign: "left", background: activeThreadId === t.id ? "var(--paper)" : "none", border: "none", padding: "6px 8px", borderRadius: 4, cursor: "pointer", fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</button>
+              {confirmingDeleteThread === t.id
+                ? <button onClick={() => deleteThread(t.id)} style={{ border: "none", background: "none", cursor: "pointer", padding: 2, fontSize: 9.5, color: "var(--rust)" }}>Yes?</button>
+                : <button onClick={() => setConfirmingDeleteThread(t.id)} style={{ border: "none", background: "none", cursor: "pointer", padding: 2 }}><X size={10} color="var(--ink-soft)" /></button>}
+            </div>
+          ))}
+          {threads.length === 0 && <div style={{ fontSize: 11, color: "var(--ink-soft)" }}>No chats yet.</div>}
+        </div>
+      </div>
+
+      <div style={{ flex: 1, paddingLeft: 20, display: "flex", flexDirection: "column" }}>
+        <div style={{ flex: 1 }}>
+          {!activeThread ? (
+            <div style={{ maxWidth: 560, margin: "28px auto 0", textAlign: "center" }}>
+              <h2 className="bw-h2" style={{ fontSize: 22 }}>Ask about your money</h2>
+              <p className="bw-lead" style={{ margin: "6px auto 0", maxWidth: 440 }}>Ask in your own words. Answers use only your own numbers, and you can see exactly what was sent.</p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 16 }}>
+                {PROMPT_LIBRARY.slice(0, 3).map((p) => <button key={p.id} className="bw-btn ghost small" onClick={() => setPendingPrompt(p)}>{p.name}</button>)}
+              </div>
+              <button className="bw-btn ghost small" style={{ marginTop: 14 }} onClick={() => setShowLibrary(true)}>Browse all prompts <ChevronRight size={12} /></button>
+              <AskPicker catalogue={catalogue} onRun={runPicked} signals={signals} />
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16, marginBottom: 20 }}>
+              {activeThread.messages.map((m) => {
+                const persona = m.persona || activeThread.persona || "analyst";
+                if (m.note) return <div key={m.id} data-testid="ask-note" style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "10px 14px", background: "var(--card)", maxWidth: 560, fontSize: 13 }}>{m.note}</div>;
+                const linkBtn = { fontSize: 11.5, textDecoration: "underline", cursor: "pointer", background: "none", border: "none", padding: 0, color: "inherit" };
+                const sentBox = m.sent && sentOpen[m.id] && (
+                  <div data-testid="ask-sent" style={{ marginTop: 8, border: "1px solid var(--line)", borderRadius: 6, padding: 10, background: "var(--paper)" }}>
+                    <div style={{ marginBottom: 6 }}>{m.sent.route}</div>
+                    {m.sent.routePrompt && <pre style={{ whiteSpace: "pre-wrap", fontSize: 11, margin: "0 0 8px", maxHeight: 200, overflow: "auto" }}>{m.sent.routePrompt}</pre>}
+                    {m.sent.prompt ? <><div style={{ marginBottom: 4 }}>To {m.sent.model}, to write the answer:</div><pre style={{ whiteSpace: "pre-wrap", fontSize: 11, margin: 0, maxHeight: 280, overflow: "auto" }}>{m.sent.prompt}</pre></> : <div>Nothing else was sent: this answer was worked out on your device.</div>}
+                  </div>);
+                const sentToggle = m.sent && <button className="bw-reset" data-testid="ask-sent-toggle" style={linkBtn} onClick={() => setSentOpen((o) => ({ ...o, [m.id]: !o[m.id] }))}>{sentOpen[m.id] ? "Hide what was sent" : "What was sent"}</button>;
+                const basedOn = m.cells && catalogue && (
+                  <div data-testid="ask-based-on" style={{ maxWidth: 640, marginTop: 6, fontSize: 11.5, color: "var(--ink-soft)", display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                    <span>Based on:</span>
+                    {m.cells.map((c, i) => (
+                      <span key={i} data-testid="ask-cell" style={{ border: "1px solid var(--line)", borderRadius: 12, padding: "2px 8px" }}>{cellLabel(c, catalogue)}
+                        {m.cells.length > 1 && <button className="bw-reset" aria-label="Remove" data-testid="ask-cell-remove" style={{ ...linkBtn, textDecoration: "none", marginLeft: 4 }} onClick={() => rerunCells(activeThread, m, m.cells.filter((_, j) => j !== i), m.instant ? "analyst" : persona)}>×</button>}
+                      </span>
+                    ))}
+                    <select data-testid="ask-add-more" value="" aria-label="Add more to this question" style={{ fontSize: 11.5 }} onChange={(e) => { if (e.target.value) rerunCells(activeThread, m, [...m.cells, addCellFor(e.target.value)], m.instant ? "analyst" : persona); }}>
+                      <option value="">+ Add more</option>
+                      {catalogue.components.filter((c) => (c.status === "available" || c.status === "partial") && !m.cells.some((x) => x.component === c.id)).map((c) => <option key={c.id} value={c.id}>{c.label}{c.status === "partial" ? " (" + c.why + ")" : ""}</option>)}
+                    </select>
+                  </div>);
+                if (m.instant) {
+                  return (
+                    <div key={m.id}>
+                      <div data-testid="ask-instant" style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 16, background: "var(--card)", maxWidth: 640 }}>
+                        <div style={{ fontSize: 10.5, color: "var(--teal)", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 6 }}>Instant · worked out on your device</div>
+                        {m.instant.map((sec, i) => (
+                          <div key={i} style={{ marginBottom: 10 }}>
+                            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>{sec.title}</div>
+                            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5 }}>{sec.lines.map((l, j) => <li key={j}>{l}</li>)}</ul>
+                          </div>
+                        ))}
+                        {m.instant.some((x) => x.explainable) && <button className="bw-btn ghost small" data-testid="ask-explain" onClick={() => rerunCells(activeThread, m, m.cells, "analyst")}>Explain this</button>}
+                      </div>
+                      {basedOn}
+                      <div style={{ maxWidth: 640, marginTop: 6, fontSize: 11.5, color: "var(--ink-soft)" }}>{sentToggle}{sentBox}</div>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={m.id}>
+                    <ChatMessageView message={m} persona={persona} />
+                    {m.role === "assistant" && (m.structured || m.errorText) && m.sent && (
+                      <>
+                        {m.structured && basedOn}
+                        {m.structured && m.needMore && m.needMore.length > 0 && (
+                          <div data-testid="ask-needmore" style={{ maxWidth: 640, marginTop: 6, fontSize: 11.5, color: "var(--ink-soft)" }}>
+                            It also wants: {m.needMore.map((c, i) => <button key={i} className="bw-reset" data-testid="ask-needmore-add" style={{ ...linkBtn, marginRight: 8 }} onClick={() => rerunCells(activeThread, m, [...(m.cells || []), c], persona)}>{cellLabel(c, catalogue)}{c.reason ? " (" + c.reason + ")" : ""}</button>)}
+                          </div>
+                        )}
+                        <div style={{ maxWidth: 640, marginTop: 6, fontSize: 11.5, color: "var(--ink-soft)" }}>
+                          {m.structured && <span data-testid="ask-voice">{voiceName(persona)} · </span>}
+                          {m.structured && m.verified === false && <span data-testid="ask-unverified" style={{ color: "var(--rust)" }}>{(m.problems && m.problems.unknownNumbers && m.problems.unknownNumbers.length) ? "These figures are not in your data (the AI worked them out itself): " + m.problems.unknownNumbers.join(", ") + ". Everything else was matched." : "Some figures could not be matched to your data."} Check before relying on them. · </span>}
+                          {m.structured && m.intent && INTENTS[m.intent] && <button className="bw-reset" data-testid="ask-switch" style={linkBtn} onClick={() => rerunAs(activeThread, m, persona === "cfo" ? "analyst" : "cfo")}>Answer as {voiceName(persona === "cfo" ? "analyst" : "cfo")} instead</button>}
+                          {m.structured && m.intent && INTENTS[m.intent] ? " · " : ""}
+                          {sentToggle}{sentBox}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {error && <p style={{ fontSize: 12, color: "var(--rust)", marginTop: 12 }}>{error}</p>}
+        </div>
+
+        <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 8 }}>
+          <div role="tablist" aria-label="Kind of answer" style={{ display: "flex", gap: 8, marginBottom: 8, alignItems: "center", flexWrap: "wrap" }}>
+            {[["auto", "Auto", "I'll pick the right kind of answer"], ["analyst", "Explain", "What happened with my money?"], ["cfo", "Decide", "What should I do?"]].map(([id, label, hint]) => (
+              <button key={id} role="tab" aria-selected={mode === id} data-testid={"ask-mode-" + id} className="bw-reset" title={hint}
+                style={mode === id ? { borderColor: "var(--teal)", color: "var(--teal)", fontWeight: 600 } : undefined} onClick={() => setMode(id)}>{label}</button>
+            ))}
+            <button className="bw-btn ghost small" style={{ marginLeft: "auto" }} onClick={() => setShowLibrary(true)}>Prompts</button>
+          </div>
+          <form style={{ display: "flex", gap: 8 }} onSubmit={(e) => { e.preventDefault(); askFree(text); }}>
+            <input data-testid="ask-input" type="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Ask anything about your money…" aria-label="Your question"
+              style={{ flex: 1, padding: "12px 14px", fontSize: 14, border: "1px solid var(--line)", borderRadius: 8, background: "#fff" }} />
+            <button type="submit" data-testid="ask-send" className="bw-btn" disabled={!text.trim()}>Ask</button>
+          </form>
+        </div>
+      </div>
+
+      {showLibrary && (
+        <PromptLibraryModal persona="analyst" builtIn={PROMPT_LIBRARY} saved={savedPrompts} searchText=""
+          onSelect={(p) => { setPendingPrompt(p); setShowLibrary(false); }} onClose={() => setShowLibrary(false)}
+          onOpenSaveDialog={() => {
+            if (effectiveTier !== "licensed") { showToast("Saving your own prompts is a Licensed feature — the built-in prompt library stays fully available on Free."); return; }
+            setShowLibrary(false); setShowSaveDialog(true);
+          }}
+          onDeleteSaved={(id) => setSavedPrompts((prev) => prev.filter((p) => p.id !== id))} />
+      )}
+      {showSaveDialog && (
+        <SavePromptDialog persona={mode === "cfo" ? "cfo" : "analyst"} onCancel={() => setShowSaveDialog(false)}
+          onSave={(name, template) => { setSavedPrompts((prev) => [...prev, { id: uid("prompt"), persona: mode === "cfo" ? "cfo" : "analyst", name, template, category: "My prompts", createdAt: Date.now() }]); setShowSaveDialog(false); }} />
+      )}
+      {pendingPrompt && (
+        <TokenResolutionModal promptDef={pendingPrompt} categoryOptions={categoryOptions} accountOptions={accountOptions} goalOptions={goalOptions}
+          onCancel={() => setPendingPrompt(null)} onRun={(resolvedValues) => runResolvedPrompt(pendingPrompt, resolvedValues)} />
+      )}
+    </div>
+  );
+}
+
+function PersonaChatScreen({ loanInterest, persona, transactions, accounts, holdingSnapshots, goals, merchantAliases, chatThreads, setChatThreads, savedPrompts, setSavedPrompts, effectiveTier, showToast }) {
   const [apiKey, setApiKeyLocal] = useState("");
   const [activeThreadId, setActiveThreadId] = useState(null);
   const [showLibrary, setShowLibrary] = useState(false);
@@ -18272,7 +22329,7 @@ function PersonaChatScreen({ persona, transactions, accounts, holdingSnapshots, 
   const activeThread = chatThreads.find((t) => t.id === activeThreadId);
 
   const categoryOptions = useMemo(() => {
-    const keys = new Set(transactions.filter((t) => t.category === "Expense").map((t) => pillClass(t.category, t.subCategory, t.frequencyClass)));
+    const keys = new Set(transactions.filter((t) => t.category === "Expense").map((t) => pillClass(t.category, t.subCategory, t.frequencyClass, effectiveNecessityOf(t))));
     return [...keys].map((k) => ({ value: k, label: CATEGORY_LABELS[k] || k }));
   }, [transactions]);
   const accountOptions = accounts.map((a) => ({ value: a.id, label: a.nickname }));
@@ -18319,11 +22376,11 @@ function PersonaChatScreen({ persona, transactions, accounts, holdingSnapshots, 
     });
     if (tokens.length === 0) {
       if (promptDef.id === "expenses-increased" || promptDef.id === "spending-more") bundle.expenseChange = buildExpenseChangeBundle(transactions);
-      if (promptDef.id === "savings-rate-fell") bundle.savingsRate = buildSavingsRateBundle(transactions);
-      if (promptDef.id === "cash-flow-changed") bundle.cashFlow = buildCashFlowChangeBundle(transactions);
+      if (promptDef.id === "savings-rate-fell") bundle.savingsRate = buildSavingsRateBundle(transactions, loanInterest);
+      if (promptDef.id === "cash-flow-changed") bundle.cashFlow = buildCashFlowChangeBundle(transactions, loanInterest);
       if (promptDef.id === "investing-consistency") bundle.investing = buildInvestingConsistencyBundle(accounts, holdingSnapshots);
       if (promptDef.id === "financial-leaks") bundle.leaks = buildFinancialLeaksBundle(transactions, merchantAliases);
-      if (promptDef.id === "monthly-summary") bundle.monthlySummary = buildMonthlySummaryBundle(transactions, merchantAliases);
+      if (promptDef.id === "monthly-summary") bundle.monthlySummary = buildMonthlySummaryBundle(transactions, merchantAliases, loanInterest);
     }
 
     try {
@@ -18726,11 +22783,12 @@ function TokenResolutionModal({ promptDef, categoryOptions, accountOptions, goal
  * loudly rather than silently passing on stale data). */
 if (typeof globalThis !== "undefined") {
   globalThis.__BW_TEST_EXPORTS__ = {
-    computeGoalMath,
-    computeNetWorthSummary,
-    computeDebtSummary,
-    computeGoalsTracking,
-    computeCashProjection,
+    canCreateAccount, canReopenAccount, canImportIntoAccount, getActiveAccountIds,
+    computeGoalMath, deployableAtMonthEnds, computeThreats,
+    computeNetWorthSummary, computeNetWorthAsOfDate,
+    computeDebtSummary, debtSummaryOfAll, // backlog 692: Home's debt line is tested through the real function
+    computeGoalsTracking, computeAllGoalsTracking,
+    computeCashProjection, computePlannedSpends, computeCashFlowEvents, computeCashFlowPerformance,
     computeAmountBehaviors,
     computeAmountBehavior,
     learnRecurringDay,
@@ -18746,6 +22804,8 @@ if (typeof globalThis !== "undefined") {
     computeAggregateCashBalance,
     computeRecurringCommitments,
     computeForecastStreams,
+    // exposed so the learner harness (golden/learners) can run the same steps the Home screen runs
+    computeCardPaymentRefinement, computeRerouteEligibleKeys, computeGoalFundingGaps, buildHoldingsIndex, buildMonthlySummaryBundle, computeAverageMonthlyExpense,
     // Mirrors the exact expression used in App.jsx's cardPatternEvidence check
     // (backlog #51's next-step fix), so that logic can be tested directly against
     // real descriptions rather than assumed correct from reading it.
