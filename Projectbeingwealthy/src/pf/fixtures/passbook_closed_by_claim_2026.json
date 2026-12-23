@@ -1,0 +1,66 @@
+{
+  "document_type": "epf_passbook",
+  "pages_in_document": 1,
+  "establishment_id": "TEST000000001",
+  "establishment_name": "SECOND EMPLOYER PVT LTD",
+  "member_id": "TESTX00000000000000002",
+  "member_name": "SAMPLE MEMBER",
+  "uan": "100000000001",
+  "financial_year": "2026-2027",
+  "printed_on": "2026-08-12",
+  "opening": {
+    "upto_date": "2026-03-31",
+    "employee": 132442,
+    "employer": 121634,
+    "pension": 7500,
+    "quote": "OB Int. Updated upto 31/03/2026 1,32,442 1,21,634 7,500"
+  },
+  "lines": [
+    {
+      "wage_month": "2026-04",
+      "date": "2026-05-14",
+      "type": "DR",
+      "particulars": "Claim Against PARA 43(1)(i)",
+      "wages_epf": 0,
+      "wages_eps": 0,
+      "employee": 133353,
+      "employer": 122470,
+      "pension": 0,
+      "page": 1
+    }
+  ],
+  "year_totals": {
+    "contributions": {
+      "employee": 0,
+      "employer": 0,
+      "pension": 0
+    },
+    "transfer_ins": {
+      "employee": 0,
+      "employer": 0,
+      "pension": 0
+    },
+    "withdrawals": {
+      "employee": 133353,
+      "employer": 122470,
+      "pension": 0
+    },
+    "quote": "Total Withdrawals for the year [ 2026 ] 1,33,353 1,22,470 0"
+  },
+  "interest": {
+    "printed": true,
+    "upto_date": "2027-03-31",
+    "employee": 911,
+    "employer": 836,
+    "pension": 0,
+    "quote": "Int. Updated upto 31/03/2027 911 836 0"
+  },
+  "closing": {
+    "as_on_date": "2027-03-31",
+    "employee": 0,
+    "employer": 0,
+    "pension": 7500,
+    "quote": "Closing Balance as on 31/03/2027 0 0 7,500"
+  },
+  "not_found": []
+}

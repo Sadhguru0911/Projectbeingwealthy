@@ -1,0 +1,238 @@
+{
+  "document_type": "insurance_policy",
+  "document_type_reason": "Contains Policy Schedule, Certificate, and Customer Information Sheet for a health insurance policy.",
+  "pages_in_document": 8,
+  "pages_with_policy_schedule": [
+    1,
+    2,
+    3
+  ],
+  "identity": {
+    "insurer": "National Insurance Company Limited",
+    "product_name": "National Mediclaim Policy",
+    "variant_or_plan": null,
+    "policy_number": "350200502500000000",
+    "insurance_group": "health",
+    "insurance_type": "individual_health",
+    "status_as_printed": null
+  },
+  "cover": {
+    "sum_assured_or_insured": 500000,
+    "total_cover_printed": 725000,
+    "structure": "individual",
+    "cover_layers": [],
+    "riders_and_add_ons": [],
+    "deductible": null,
+    "co_payment_percent": null,
+    "room_rent_limit": "Up to 1% of SI, subject to max of INR 10,000 per day",
+    "waiting_periods": [
+      {
+        "name": "Initial waiting period",
+        "duration": "30",
+        "unit": "days",
+        "quote": "Initial waiting period: 30 days for all illnesses",
+        "page": 6
+      },
+      {
+        "name": "Specific waiting periods",
+        "duration": "90",
+        "unit": "days",
+        "quote": "Ninety (90) Days for 3 diseases/procedures/conditions",
+        "page": 6
+      },
+      {
+        "name": "Specific waiting periods",
+        "duration": "1",
+        "unit": "years",
+        "quote": "One (1) year for 5 diseases/procedures",
+        "page": 6
+      },
+      {
+        "name": "Specific waiting periods",
+        "duration": "2",
+        "unit": "years",
+        "quote": "Two (2) years for 20 diseases/procedures",
+        "page": 6
+      },
+      {
+        "name": "Specific waiting periods",
+        "duration": "3",
+        "unit": "years",
+        "quote": "Three (3) years for 4 diseases/procedures",
+        "page": 6
+      },
+      {
+        "name": "Pre-Existing Diseases",
+        "duration": "36",
+        "unit": "months",
+        "quote": "Pre-Existing Diseases: Covered after thirty six (36) months",
+        "page": 6
+      }
+    ],
+    "bonus_or_cumulative_additions": [
+      {
+        "name": "CB Amount",
+        "amount_or_percent": 225000,
+        "as_of_date": null,
+        "quote": "CB Amount() 225000",
+        "page": 1
+      }
+    ],
+    "other_limits": [
+      {
+        "name": "ICU",
+        "value": "Up to 2% of Sl subject to max of INR 20,000 per day",
+        "quote": "b. ICU Up to 2% of Sl subject to max of INR 20,000 per day",
+        "page": 6
+      },
+      {
+        "name": "Medical Practitioner's Fees",
+        "value": "Up to 25% of SI (Any One Illness)",
+        "quote": "Medical Practitioner's Fees - Up to 25% of SI (Any One Illness)",
+        "page": 6
+      },
+      {
+        "name": "Other Expenses",
+        "value": "Up to 50% of SI (Any One Illness)",
+        "quote": "Other Expenses - Up to 50% of SI (Any One Illness)",
+        "page": 6
+      },
+      {
+        "name": "Hemodialysis, Chemotherapy (other than oral), Radiotherapy",
+        "value": "Up to 50% of Sl or the PPN Package Rate",
+        "quote": "Hemodialysis, Chemotherapy (other than oral), Radiotherapy Up to 50% of Sl or the PPN Package Rate",
+        "page": 6
+      },
+      {
+        "name": "Modern Treatments",
+        "value": "Up to 25% of SI",
+        "quote": "Modern Treatments - Up to 25% of SI",
+        "page": 6
+      },
+      {
+        "name": "Hazardous or adventure sports",
+        "value": "Up to 25% of Sl",
+        "quote": "Treatment necessitated due to participation as a non-professional in hazardous or adventure sports - Up to 25% of Sl",
+        "page": 6
+      },
+      {
+        "name": "Ambulance Charges",
+        "value": "1% of Sl subject to maximum of INR 2,000 in a Policy Period",
+        "quote": "Ambulance Charges - 1% of Sl subject to maximum of INR 2,000 in a Policy Period",
+        "page": 6
+      }
+    ]
+  },
+  "premium": {
+    "base_premium": 12244,
+    "tax_total": 0,
+    "total_premium": 12244,
+    "premium_includes_riders": null,
+    "payment_frequency_as_printed": "Annual",
+    "premium_due_month_or_day": null,
+    "next_due_date": null,
+    "premium_paying_term": null,
+    "grace_period": null,
+    "last_premium_due_date": null,
+    "payment_method_as_printed": null
+  },
+  "term": {
+    "start_date": "2026-02-22",
+    "end_date_or_renewal_date": "2027-02-21",
+    "policy_term": null,
+    "maturity_date": null,
+    "renewable": "renewable provided the product is not withdrawn",
+    "lock_in": null
+  },
+  "people": [
+    {
+      "name": "PERSON ONE",
+      "role_as_printed": "Customer Name",
+      "relation_as_printed": null,
+      "relation_to_as_printed": null,
+      "age": null,
+      "age_basis": null,
+      "share_percent": null,
+      "insured_with_insurer_since": null,
+      "quote": "Customer Name: MR PERSON ONE",
+      "page": 1
+    },
+    {
+      "name": "PERSON ONE",
+      "role_as_printed": "Insured Person",
+      "relation_as_printed": "Self",
+      "relation_to_as_printed": null,
+      "age": 48,
+      "age_basis": "at_entry",
+      "share_percent": null,
+      "insured_with_insurer_since": null,
+      "quote": "PERSON ONE 09/11/19XX-48/ Self-All-Occupation Male 500000 225000",
+      "page": 1
+    },
+    {
+      "name": "ZZZ",
+      "role_as_printed": "Nominee",
+      "relation_as_printed": "ZZZZZZ",
+      "relation_to_as_printed": "Insured",
+      "age": null,
+      "age_basis": null,
+      "share_percent": null,
+      "insured_with_insurer_since": null,
+      "quote": "Name of the Nominee ZZZ Relationship with Insured ZZZZZZ",
+      "page": 2
+    }
+  ],
+  "benefits_that_pay_out": {
+    "death_benefit": null,
+    "maturity_benefit": null,
+    "guaranteed_part": null,
+    "declared_bonus_to_date": null,
+    "payout_schedule": [],
+    "surrender_value": null,
+    "fund_value": null
+  },
+  "vehicle": null,
+  "home": null,
+  "other_printed_terms": [
+    {
+      "label": "Free Look Period",
+      "value": "30 days from the beginning of the policy",
+      "quote": "Free Look Period You may cancel the insurance policy if you don't want it, within 30 days from the beginning of the policy.",
+      "page": 7
+    },
+    {
+      "label": "Moratorium Period",
+      "value": "sixty continuous months of coverage",
+      "quote": "After completion of sixty continuous months of coverage (including Portability and Migration), no claim shall be contestable",
+      "page": 8
+    }
+  ],
+  "contradictions": [],
+  "not_found": [
+    "variant_or_plan",
+    "status_as_printed",
+    "cover_layers",
+    "riders_and_add_ons",
+    "deductible",
+    "co_payment_percent",
+    "premium_includes_riders",
+    "premium_due_month_or_day",
+    "next_due_date",
+    "premium_paying_term",
+    "grace_period",
+    "last_premium_due_date",
+    "payment_method_as_printed",
+    "policy_term",
+    "maturity_date",
+    "lock_in",
+    "death_benefit",
+    "maturity_benefit",
+    "guaranteed_part",
+    "declared_bonus_to_date",
+    "payout_schedule",
+    "surrender_value",
+    "fund_value",
+    "vehicle",
+    "home"
+  ]
+}

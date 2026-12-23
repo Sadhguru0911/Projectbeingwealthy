@@ -1,0 +1,30 @@
+// Backlog 624, step 3: why a row has no AI-read key (RULE_MATCH_MODEL.md 27.5).
+(async () => {
+  const { keyReasonOf, withKeyReason, KEY_REASONS } = await import("./keyReason.js");
+  let fail = 0; const ok = (n, c, d) => { if (c) console.log("ok -", n); else { fail++; console.log("FAIL:", n, d === undefined ? "" : JSON.stringify(d)); } };
+  const row = (o) => ({ id: "x", description: "", merchant: "M", ...o });
+  ok("a row with an AI name has no reason (its key is ai read)", keyReasonOf(row({ description: "UPI/123/BLINKIT/blinkit@ybl", aiMerchant: "BLINKIT" })) === "" && keyReasonOf(row({ aiKey: "BLINKIT" })) === "");
+  ok("a bank charge with no counterparty: no name printed", keyReasonOf(row({ description: "Chrg:IMPS on 05-01-2026 600517427529", parts: { mode: "IMPS" } })) === "no name printed");
+  ok("a row with no parts at all and no handle: no name printed", keyReasonOf(row({ description: "SAVING A/C CREDIT INTEREST" })) === "no name printed");
+  ok("the printed counterparty is a UPI handle: handle only (the Airtel row)", keyReasonOf(row({ description: "UPI/605624527991/ 8447049060@PTYES /8447049060@PTYES/AIRP0000001", parts: { counterpartyName: "8447049060@PTYES", upiId: "8447049060@PTYES" } })) === "handle only");
+  ok("a UPI id in the parts and no counterparty: handle only", keyReasonOf(row({ parts: { upiId: "PARAMESWARNAYAK543@OKAXI", mode: "UPI" } })) === "handle only");
+  ok("no parts but a handle in the line: handle only", keyReasonOf(row({ description: "UPI/648636170930/\nPRADEEPAAR.12-3@OKAXIS\n/PRADEEPAAR.12-3@OKAXIS/UTIB" })) === "handle only");
+  ok("a counterparty that is only a number: handle only", keyReasonOf(row({ parts: { counterpartyName: "98860 34872" } })) === "handle only");
+  ok("a printed name and no AI name: name printed, AI gave none", keyReasonOf(row({ description: "Bill payment", parts: { counterpartyName: "Bill payment" } })) === "name printed, AI gave none");
+  ok("a printed name that the reader marked cut short: name cut short", keyReasonOf(row({ parts: { counterpartyName: "SOVEREIGN GOLD BONDS INTERE", cutShort: true } })) === "name cut short");
+  ok("a printed name with a UPI id beside it is a name, not a handle", keyReasonOf(row({ parts: { counterpartyName: "SOME SHOP", upiId: "shop@ybl" } })) === "name printed, AI gave none");
+  ok("every reason the function gives is one of the listed words", ["no name printed", "handle only", "name printed, AI gave none", "name cut short", "AI name failed the check"].every((r) => KEY_REASONS.includes(r)) && KEY_REASONS.length === 5);
+  const plain = row({ description: "SAVING A/C CREDIT INTEREST" });
+  const w = withKeyReason(plain);
+  ok("withKeyReason writes the reason, and returns the same row when it is already right", w.keyReason === "no name printed" && withKeyReason(w) === w && plain.keyReason === undefined);
+  const named = withKeyReason({ ...w, description: "ICICI BANK CHARGES", aiMerchant: "ICICI BANK" });
+  ok("when the row gains an AI name the reason is taken off (the property is gone, not blank)", !("keyReason" in named) && named.aiMerchant === "ICICI BANK");
+  ok("a row with an AI name and no reason comes back as the same object", (() => { const r = row({ description: "PAID TO XYZ", aiMerchant: "XYZ" }); return withKeyReason(r) === r; })());
+  ok("an AI name stuck to its neighbours (close) is still used: no reason", keyReasonOf(row({ description: "NACH CR IW:\n20260710MA00010008747\nTATAPOWERDIV10072026", aiMerchant: "TATAPOWER" })) === "");
+  ok("an AI name that is not in the line at all: AI name failed the check", keyReasonOf(row({ description: "UPI/123/RAMESH KUMAR/ramesh@ybl", aiMerchant: "Blinkit" })) === "AI name failed the check");
+  ok("a saved AI key keeps the row clear of the reason", keyReasonOf(row({ description: "UPI/123/RAMESH", aiKey: "BLINKIT", aiMerchant: "Blinkit" })) === "");
+  ok("a name that tidies to nothing usable (one generic word) fails the check", keyReasonOf(row({ description: "UPI/123/RAMESH UPI", aiMerchant: "UPI" })) === "AI name failed the check");
+  ok("a row whose key is the printed counterparty (printedKey) has no reason", keyReasonOf(row({ description: "Bill payment", parts: { counterpartyName: "Bill payment" }, printedKey: true })) === "");
+  ok("printedKey does not hide the reason when there is no printed counterparty to use", keyReasonOf(row({ description: "Chrg:IMPS on 05-01-2026", parts: { mode: "IMPS" }, printedKey: true })) === "no name printed");
+  console.log(fail ? `\n${fail} FAILED` : "\nALL PASSED"); process.exit(fail ? 1 : 0);
+})();

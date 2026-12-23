@@ -1,0 +1,8 @@
+Example Bank Statement
+Account No,50100123456789
+Statement Period,01/12/2026 to 31/12/2026
+Statement Date,31/12/2026
+
+Date,Description,Debit,Credit,Balance
+2026-12-02,"UPI-AJIO-ajio@icici-777777",950.00,,10701.00
+2026-12-03,"UPI-RELIANCE SMART-relsmart@icici-888888",520.00,,10181.00

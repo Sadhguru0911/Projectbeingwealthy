@@ -1,0 +1,11 @@
+Example Bank Statement
+Account No,50100123456789
+IFSC Code,HDFC0001234
+Customer ID,123456789
+Statement Period,01/11/2026 to 30/11/2026
+Statement Date,30/11/2026
+
+Date,Description,Debit,Credit,Balance
+2026-11-02,"UPI-SWIGGY-swiggy@axisbank-111111",250.00,,9750.00
+2026-11-05,"NEFT CR-EXAMPLE EMPLOYER-SALARY",,5000.00,14750.00
+2026-11-09,"UPI-ZOMATO-zomato@hdfcbank-222222",300.00,,14450.00

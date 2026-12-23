@@ -1,0 +1,52 @@
+/** Tests for the EPF passbook reader (backlog 347). Run: node src/pf/epfPassbook.test.cjs
+ *  Fixtures are the answers read from three real passbooks (two closed by a claim, one active year), with name, ids and UAN replaced. */
+(async () => {
+  const assert = require("assert"), fs = require("fs"), path = require("path");
+  const P = await import("./epfPassbook.js"), { askEpfPassbook } = await import("./epfAsk.js"), { EPF_SCHEMA, EPF_PROMPT } = await import("./epfSchema.js");
+  const fx = (n) => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", n), "utf8"));
+  const A = fx("passbook_closed_by_claim_2022.json"), B = fx("passbook_closed_by_claim_2026.json"), C = fx("passbook_active_year_2023.json");
+  let pass = 0; const t = (n, f) => { const r = f(); const done = () => { pass++; console.log("ok -", n); }; return r && r.then ? r.then(done) : done(); };
+  const ids = (r) => r.checks.map((c) => c.id + ":" + c.ok).join(" ");
+
+  t("active year (contribution rows): every check runs and passes", () => { const r = P.readEpfPassbook(C); assert.strictEqual(r.isPassbook, true); assert.strictEqual(ids(r), "columns:true balance:true totals:true year:true"); assert.strictEqual(r.notAdding, false); assert.strictEqual(r.lines.length, 8); });
+  t("active year: each row keeps wage month, date, type, particulars, both wages and the three shares", () => { const x = P.readEpfPassbook(C).lines[0]; assert.deepStrictEqual([x.wageMonth, x.date, x.type, x.particulars, x.wagesEpf, x.wagesEps, x.employee, x.employer, x.pension], ["2023-03", "2023-04-13", "CR", "Cont. For Due-Month 042023", 15000, 15000, 1800, 550, 1250]); assert.strictEqual(P.readEpfPassbook(C).lines[7].particulars, "Cont. For Due-Month 112023"); });
+  t("active year: 'Interest details N/A' is not an interest line, and counts as nothing in the balance check", () => { const r = P.readEpfPassbook(C); assert.strictEqual(r.interest.printed, false); assert.strictEqual(r.interest.employee, null); });
+  t("claim passbook 2022: withdrawal row and interest line both balance to the printed closing (employee, employer, pension kept apart)", () => { const r = P.readEpfPassbook(A); assert.strictEqual(ids(r), "columns:true balance:true totals:true year:true"); assert.deepStrictEqual([r.closing.employee, r.closing.employer, r.closing.pension], [0, 0, 127591]); });
+  t("claim passbook 2026: also balances", () => { const r = P.readEpfPassbook(B); assert.strictEqual(ids(r), "columns:true balance:true totals:true year:true"); assert.strictEqual(r.lines[0].particulars, "Claim Against PARA 43(1)(i)"); });
+  t("record, active year: corpus is employee + employer; pension is kept apart; status active; as-of is the printed-on date, not the 31 March closing date", () => {
+    const rec = P.passbookRecord(P.readEpfPassbook(C)); assert.strictEqual(rec.entry.currentValue, 124737 + 37349); assert.strictEqual(rec.entry.pensionBalance, 63750); assert.strictEqual(rec.account.status, "active"); assert.strictEqual(rec.entry.asOfDate, "2023-12-12"); assert.strictEqual(rec.account.pfKind, "EPF"); assert.strictEqual(rec.account.uan, "100000000001");
+  });
+  t("record, claimed account: status closed, corpus 0, the pension balance still kept (7,500)", () => { const rec = P.passbookRecord(P.readEpfPassbook(B)); assert.strictEqual(rec.account.status, "closed"); assert.strictEqual(rec.entry.currentValue, 0); assert.strictEqual(rec.entry.pensionBalance, 7500); });
+  t("record: lines are opening, 8 contributions, closing for the active year; withdrawal then interest for a claim", () => {
+    assert.deepStrictEqual(P.passbookRecord(P.readEpfPassbook(C)).lines.map((l) => l.kind), ["opening", ...Array(8).fill("contribution"), "closing"]);
+    assert.deepStrictEqual(P.passbookRecord(P.readEpfPassbook(A)).lines.map((l) => l.kind), ["opening", "withdrawal", "interest", "closing"]);
+    assert(P.passbookRecord(P.readEpfPassbook(C)).lines.every((l) => l.financialYear === "2023-2024"));
+  });
+  t("record: one account per member id, so the two employers give two different member ids", () => { assert.notStrictEqual(P.passbookRecord(P.readEpfPassbook(A)).account.memberId, P.passbookRecord(P.readEpfPassbook(B)).account.memberId); });
+  t("a transfer-in row is recognised by its printed text, and is a credit not a contribution", () => { const x = fx("passbook_active_year_2023.json"); x.lines[0].particulars = "Transfer In from previous member id"; const rec = P.passbookRecord(P.readEpfPassbook(x)); assert.strictEqual(rec.lines[1].kind, "transfer-in"); });
+
+  t("a wrong printed closing balance fails the balance check and is shown, not hidden", () => { const x = fx("passbook_active_year_2023.json"); x.closing.employee = 124000; const r = P.readEpfPassbook(x); assert.strictEqual(r.notAdding, true); const c = r.checks.find((q) => q.id === "balance"); assert.strictEqual(c.ok, false); assert.strictEqual(c.detail.expected.employee, 124737); assert.strictEqual(P.passbookRecord(r).entry.checksFailed, true); });
+  t("a missing row fails the year-totals check", () => { const x = fx("passbook_active_year_2023.json"); x.lines.pop(); const r = P.readEpfPassbook(x); assert.strictEqual(r.checks.find((q) => q.id === "totals").ok, false); assert.strictEqual(r.checks.find((q) => q.id === "balance").ok, false); });
+  t("a pension amount read in the employer column is caught", () => { const x = fx("passbook_active_year_2023.json"); x.lines[3].employer = 1250; x.lines[3].pension = 550; const r = P.readEpfPassbook(x); assert.strictEqual(r.checks.find((q) => q.id === "totals").ok, false); assert.strictEqual(r.checks.find((q) => q.id === "balance").ok, false); assert.strictEqual(r.notAdding, true); });
+  t("totals not printed: that check is 'not run' (null), not a failure", () => { const x = fx("passbook_active_year_2023.json"); x.year_totals = null; const r = P.readEpfPassbook(x); assert.strictEqual(r.checks.find((q) => q.id === "totals").ok, null); assert.strictEqual(r.notAdding, false); });
+  t("a balance column missing: the balance check is not run, and no record can be built", () => { const x = fx("passbook_active_year_2023.json"); x.closing.pension = null; const r = P.readEpfPassbook(x); assert.strictEqual(r.checks.find((q) => q.id === "columns").ok, false); assert.strictEqual(r.checks.find((q) => q.id === "balance").ok, null); assert.strictEqual(r.notAdding, true); });
+  t("a closing date that is not 31 March of the year's end fails the year check", () => { const x = fx("passbook_active_year_2023.json"); x.closing.as_on_date = "2024-06-30"; assert.strictEqual(P.readEpfPassbook(x).checks.find((q) => q.id === "year").ok, false); });
+  t("not an EPF passbook: no record", () => { const r = P.readEpfPassbook({ document_type: "other" }); assert.strictEqual(r.isPassbook, false); assert.strictEqual(P.passbookRecord(r), null); });
+  t("garbage in, nothing thrown: null, a string, an empty object, wrong types", () => { [null, "x", 5, {}, { lines: "no", opening: 3, closing: [] }].forEach((g) => { const r = P.readEpfPassbook(g); assert.strictEqual(r.isPassbook, false); assert.strictEqual(P.passbookRecord(r), null); }); });
+  t("a row without CR or DR is reported and left out of the checks", () => { const x = fx("passbook_active_year_2023.json"); x.lines[0].type = null; const r = P.readEpfPassbook(x); assert(r.problems.some((s) => /no CR or DR/.test(s))); assert.strictEqual(r.checks.find((q) => q.id === "balance").ok, false); });
+
+  t("amounts and dates as printed are understood: 1,33,353 / 13-04-2023 / Mar-2023 / 12-12-2023 11:31:54", () => { assert.strictEqual(P.toMoney("1,33,353"), 133353); assert.strictEqual(P.toMoney("N/A"), null); assert.strictEqual(P.toMoney("-"), null); assert.strictEqual(P.toMoney(0), 0); assert.strictEqual(P.toDate("13-04-2023"), "2023-04-13"); assert.strictEqual(P.toDate("12-12-2023 11:31:54"), "2023-12-12"); assert.strictEqual(P.toDate("31/03/2024"), "2024-03-31"); assert.strictEqual(P.toDate("31-02-2024"), null); assert.strictEqual(P.toMonth("Mar-2023"), "2023-03"); assert.strictEqual(P.toMonth("2023-03"), "2023-03"); assert.strictEqual(P.toMonth("Foo-2023"), null); });
+  t("a reply that came with printed-style strings reads the same as the clean one", () => { const x = fx("passbook_active_year_2023.json"); x.opening.employee = "1,10,337"; x.opening.upto_date = "01-04-2023"; x.lines[0].wage_month = "Mar-2023"; x.lines[0].date = "13-04-2023"; x.printed_on = "12-12-2023 11:31:54"; const r = P.readEpfPassbook(x); assert.strictEqual(ids(r), "columns:true balance:true totals:true year:true"); assert.strictEqual(r.printedOn, "2023-12-12"); });
+  t("the UAN and member id are hidden except the last 4, for display", () => { assert.strictEqual(P.hiddenId("100000000001"), "••••••••" + "0001"); assert.strictEqual(P.hiddenId(""), ""); });
+  t("the prompt says: do not return the date of birth; nothing is calculated; and the schema has no date of birth field", () => { assert(/Do not return the date of birth/.test(EPF_PROMPT)); assert(/Never add, subtract or combine/.test(EPF_PROMPT)); assert(!("date_of_birth" in EPF_SCHEMA.properties)); });
+
+  await t("the reader sends the schema first; if the service refuses it (400) the same prompt is sent again without it", async () => {
+    const calls = []; const f = async (url, init) => { const b = JSON.parse(init.body); calls.push(!!b.generationConfig.responseSchema); return calls.length === 1 ? { status: 400, ok: false, json: async () => ({ error: { message: "bad schema" } }) } : { status: 200, ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: "```json\n" + JSON.stringify(C) + "\n```" }] } }] }) }; };
+    const r = await askEpfPassbook(["aGk="], "k", "m", f); assert.deepStrictEqual(calls, [true, false]); assert.strictEqual(P.readEpfPassbook(r.answer).notAdding, false);
+  });
+  await t("a failed request raises an error with the service's message; a reply with no text raises too", async () => {
+    await assert.rejects(askEpfPassbook(["x"], "k", "m", async () => ({ status: 500, ok: false, json: async () => ({ error: { message: "down" } }) })), /down/);
+    await assert.rejects(askEpfPassbook(["x"], "k", "m", async () => ({ status: 200, ok: true, json: async () => ({ candidates: [{ content: { parts: [{ thought: true, text: "..." }] } }] }) })), /No usable response/);
+  });
+  console.log(pass + " passed");
+})().catch((e) => { console.error("FAIL", e.message); process.exit(1); });

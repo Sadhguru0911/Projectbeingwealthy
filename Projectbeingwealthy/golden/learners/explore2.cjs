@@ -1,0 +1,2 @@
+const { build } = require("../personas/rohan.cjs"), { measure } = require("./engine.cjs");
+(async () => { for (const v of ["none", "goal"]) { const l = build({ emergency: v }), m = await measure(l); console.log(v, JSON.stringify({ inv: m.investReturn, bank: m.bankRate, em: m.emergencyCash, series: m.idleSeries }), "\nTRUTH", JSON.stringify({ inv: l.truth.investReturnPct, bank: l.truth.bankRatePct, idle: l.truth.idleTruth })); } })();

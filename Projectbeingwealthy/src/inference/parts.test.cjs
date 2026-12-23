@@ -1,0 +1,21 @@
+(async () => {
+  const assert = require("assert");
+  const { cleanParts, readPartsAnswer, descriptionsForParts, applyParts, partsPrompt } = await import("./parts.js");
+  let pass = 0; const t = (n, f) => { f(); pass++; console.log("ok -", n); };
+  const A = "2601-060121612600 SAMEER GUPTA KOTAK MAHINDRA BANK LTD 600601005908 IMPS P2A KKBK0000431 SAMEER GUPTA 99860 34872";
+  const B = "Recd:IMPS/621013026661/SAMEER GUP/KKBK/X8824/Samee";
+  t("values printed in the line are kept", () => { const r = cleanParts(A, { counterpartyName: "SAMEER GUPTA", counterpartyBank: "KOTAK MAHINDRA BANK LTD", mode: "IMPS P2A", ifsc: "KKBK0000431", senderPhone: "99860 34872" }); assert.strictEqual(r.parts.counterpartyBank, "KOTAK MAHINDRA BANK LTD"); assert.deepStrictEqual(r.dropped, []); });
+  t("a value that is not in the line is dropped and noted", () => { const r = cleanParts(B, { counterpartyName: "SAMEER GUP", counterpartyBank: "Kotak Mahindra Bank" }); assert.strictEqual(r.parts.counterpartyBank, undefined); assert.deepStrictEqual(r.dropped, ["counterpartyBank"]); });
+  t("a completed cut-off name is dropped, the printed one is kept", () => { assert.deepStrictEqual(cleanParts(B, { counterpartyName: "Sameer Gupta" }).dropped, ["counterpartyName"]); assert.strictEqual(cleanParts(B, { counterpartyName: "SAMEER GUP", cutShort: ["counterpartyName", "remark"] }).cutShort.join(), "counterpartyName"); });
+  t("nulls and empty text are ignored", () => { assert.deepStrictEqual(cleanParts(B, { senderName: null, remark: "  " }).parts, {}); });
+  t("answers map back by number and ignore unknown numbers", () => { const m = readPartsAnswer([A, B], [{ i: 2, counterpartyName: "SAMEER GUP" }, { i: 9, counterpartyName: "X" }]); assert.deepStrictEqual(Object.keys(m), [B]); });
+  t("only rows without parts are asked for, grouped by description", () => { const l = descriptionsForParts([{ id: 1, description: A }, { id: 2, description: A }, { id: 3, description: B, partsRead: true }]); assert.strictEqual(l.length, 1); assert.deepStrictEqual(l[0].ids, [1, 2]); });
+  t("applying stores parts on every row with that description and changes nothing else", () => { const rows = [{ id: 1, description: A, category: "Transfer" }, { id: 2, description: B, category: "Income" }]; const out = applyParts(rows, { [A]: { parts: { mode: "IMPS P2A" }, cutShort: [], dropped: [] } }); assert.strictEqual(out[0].parts.mode, "IMPS P2A"); assert.strictEqual(out[0].category, "Transfer"); assert.strictEqual(out[1], rows[1]); });
+  t("the prompt sends descriptions only, numbered", () => { const p = partsPrompt([A]); assert(p.includes("1. " + A) && !/amount|balance/i.test(p.split("Descriptions:")[1])); });
+  const { matchText } = await import("./parts.js");
+  const SA = "2606-151648875000 SACHIN GUPTA HDFC BANK LTD SCBLN52026061500714729 NEFT HDFC0000523 SAMEER GUPTA 9986034872";
+  t("matching text drops the sender's own name and phone (the last printed one)", () => { const m = matchText(SA, { counterpartyName: "SACHIN GUPTA", senderName: "SAMEER GUPTA", senderPhone: "9986034872" }); assert(/SACHIN GUPTA/.test(m) && !/SAMEER/.test(m) && !/9986034872/.test(m)); });
+  t("a self transfer keeps the counterparty name (sender is the same text, only the last one goes)", () => { const m = matchText(A, { counterpartyName: "SAMEER GUPTA", senderName: "SAMEER GUPTA", senderPhone: "99860 34872" }); assert((m.match(/SAMEER GUPTA/g) || []).length === 1); });
+  t("without parts the description is unchanged", () => { assert.strictEqual(matchText(A, null), A); assert.strictEqual(matchText(A, {}), A); });
+  console.log(pass + " passed");
+})();

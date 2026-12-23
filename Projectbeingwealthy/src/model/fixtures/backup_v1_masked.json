@@ -1,0 +1,367 @@
+{
+ "beingWealthyBackup": true,
+ "exportedAt": "2026-10-27T00:00:00.000Z",
+ "version": 1,
+ "data": {
+  "accounts": [
+   {
+    "id": "acc_bank1",
+    "institution": "Example Bank",
+    "nickname": "Example Bank",
+    "type": "bank",
+    "active": false,
+    "lastKnownBalance": 1000,
+    "balanceHistory": [
+     {
+      "asOfDate": "2025-12-31",
+      "balance": 1000,
+      "importBatchId": "b1"
+     },
+     {
+      "date": "2026-01-31",
+      "balance": 1500,
+      "importBatchId": "b1"
+     },
+     {
+      "asOfDate": "2026-02-28",
+      "date": "2026-02-28",
+      "balance": 1800,
+      "importBatchId": "b2"
+     }
+    ],
+    "uploadHistory": [
+     {
+      "batchId": "b1",
+      "importedAt": 1788179262602,
+      "periodStart": "2026-01-02",
+      "periodEnd": "2026-01-29",
+      "extractedPeriodStart": "2026-01-01",
+      "extractedPeriodEnd": "2026-01-31",
+      "statementDate": "2026-01-31",
+      "transactionCount": 2,
+      "openingBalance": 1000,
+      "closingBalance": 1500
+     },
+     {
+      "batchId": "b2",
+      "importedAt": 1788194995443,
+      "periodStart": "2026-02-02",
+      "periodEnd": "2026-02-25",
+      "extractedPeriodStart": null,
+      "extractedPeriodEnd": null,
+      "statementDate": "2026-02-28",
+      "transactionCount": 1,
+      "openingBalance": 1500,
+      "closingBalance": 1800
+     },
+     {
+      "batchId": "b3",
+      "importedAt": 1788197310105,
+      "periodStart": "2026-03-02",
+      "periodEnd": "2026-03-30",
+      "extractedPeriodStart": null,
+      "extractedPeriodEnd": null,
+      "statementDate": null,
+      "transactionCount": 0
+     }
+    ]
+   },
+   {
+    "id": "acc_card1",
+    "institution": "Example Card Co",
+    "nickname": "Example Card",
+    "type": "creditCard",
+    "active": true,
+    "balanceHistory": [
+     {
+      "date": "2026-02-24",
+      "balance": 5000,
+      "importBatchId": "c1"
+     }
+    ],
+    "uploadHistory": [
+     {
+      "batchId": "c1",
+      "importedAt": 1788253016828,
+      "periodStart": "2026-01-26",
+      "periodEnd": "2026-02-20",
+      "extractedPeriodStart": "2026-01-25",
+      "extractedPeriodEnd": "2026-02-24",
+      "statementDate": "2026-02-25",
+      "transactionCount": 1,
+      "openingBalance": 4000,
+      "closingBalance": 5000
+     }
+    ]
+   },
+   {
+    "id": "acc_demat1",
+    "institution": "Example Broker",
+    "nickname": "Example Broker",
+    "type": "demat",
+    "uploadHistory": [
+     {
+      "batchId": "s1",
+      "snapshotId": "snap1",
+      "asOfDate": "2026-02-28",
+      "importedAt": 1788349459092,
+      "holdingCount": 2
+     }
+    ]
+   },
+   {
+    "id": "acc_ins1",
+    "institution": "Example Insurer",
+    "nickname": "Example Policy",
+    "type": "insurance",
+    "policy": {
+     "policyNumber": "POL-0001",
+     "sumAssured": 1000000
+    },
+    "uploadHistory": [
+     {
+      "importedAt": "2026-10-14",
+      "fileName": "policy.pdf",
+      "kind": "policy"
+     }
+    ]
+   },
+   {
+    "id": "acc_closed1",
+    "institution": "Example Bank",
+    "nickname": "Old Account",
+    "type": "bank",
+    "status": "closed",
+    "closedOn": "2026-01-15"
+   }
+  ],
+  "transactions": [
+   {
+    "id": "t1",
+    "accountId": "acc_bank1",
+    "date": "2026-01-10",
+    "amount": 700,
+    "direction": "credit",
+    "description": "SALARY",
+    "merchant": "Employer",
+    "category": "Income",
+    "subCategory": "Salary",
+    "purpose": "Personal",
+    "importBatchId": "b1"
+   },
+   {
+    "id": "t2",
+    "accountId": "acc_bank1",
+    "date": "2026-01-20",
+    "amount": 200,
+    "direction": "debit",
+    "description": "SHOP",
+    "merchant": "Shop",
+    "category": "Expense",
+    "subCategory": "Household",
+    "matchedRuleId": "rule_1",
+    "importBatchId": "b1"
+   },
+   {
+    "id": "t3",
+    "accountId": "acc_bank1",
+    "date": "2026-02-10",
+    "amount": 300,
+    "direction": "debit",
+    "description": "EMI",
+    "merchant": "Lender",
+    "category": "Transfer",
+    "subCategory": "Debt Payment",
+    "importBatchId": "b2"
+   },
+   {
+    "id": "t4",
+    "accountId": "acc_card1",
+    "date": "2026-02-10",
+    "amount": 1000,
+    "direction": "debit",
+    "description": "FRIEND",
+    "merchant": "Friend",
+    "category": "Transfer",
+    "subCategory": "External",
+    "importBatchId": "c1"
+   },
+   {
+    "id": "t5",
+    "accountId": "acc_missing",
+    "date": "2026-02-11",
+    "amount": 50,
+    "direction": "debit",
+    "description": "X"
+   },
+   {
+    "id": "t6",
+    "accountId": "acc_bank1",
+    "date": "2026-02-12",
+    "amount": 50,
+    "direction": "sideways",
+    "description": "Y"
+   }
+  ],
+  "holdingSnapshots": [
+   {
+    "id": "snap1",
+    "accountId": "acc_demat1",
+    "asOfDate": "2026-02-28",
+    "batchId": "s1",
+    "importedAt": 1,
+    "totalCurrentValue": 3000,
+    "totalInvestedValue": 2500,
+    "holdings": [
+     {
+      "instrumentKey": "isin:INE000A01001",
+      "isin": "INE000A01001",
+      "name": "Example Ltd",
+      "folioNumber": "",
+      "amc": "",
+      "units": 10,
+      "avgCost": 100,
+      "currentPrice": 120,
+      "investedValue": 1000,
+      "currentValue": 1200,
+      "status": "Active"
+     },
+     {
+      "instrumentKey": "name:example fund",
+      "isin": "",
+      "name": "Example Fund",
+      "folioNumber": "F-123",
+      "amc": "Example AMC",
+      "units": 50,
+      "avgCost": 30,
+      "currentPrice": 36,
+      "investedValue": 1500,
+      "currentValue": 1800,
+      "status": "Active"
+     }
+    ]
+   }
+  ],
+  "rules": [
+   {
+    "id": "rule_1",
+    "pattern": "shop",
+    "category": "Expense",
+    "subCategory": "Household",
+    "control": "Flexible",
+    "purpose": "Personal",
+    "linkedAccountId": null,
+    "source": "learned",
+    "priority": 4
+   },
+   {
+    "id": "rule_2",
+    "pattern": "employer",
+    "category": "Income",
+    "subCategory": "Salary",
+    "source": "user",
+    "priority": 8
+   }
+  ],
+  "merchantAliases": [
+   {
+    "id": "mg_1",
+    "canonical": "Rent",
+    "variants": [
+     "LANDLORD",
+     "Landlord Idbi"
+    ],
+    "type": "sameCommitment"
+   }
+  ],
+  "goals": [
+   {
+    "id": "goal_1",
+    "name": "Example Goal",
+    "type": "education",
+    "costToday": 1000000,
+    "inflationRate": 10,
+    "returnRate": 12,
+    "manualLumpsumAllocation": 500000,
+    "createdAt": 1788423225656
+   },
+   {
+    "id": "goal_2",
+    "name": "Emergency",
+    "type": "emergency",
+    "emergencyMonths": 6,
+    "assignedInstrumentKeys": [
+     "acc_bank1"
+    ],
+    "createdAt": 1788423225656
+   }
+  ],
+  "debtSchedules": [
+   {
+    "id": "sch1",
+    "accountId": "acc_loan1",
+    "batchId": "sch1",
+    "periods": [
+     {
+      "dueDate": "2026-04-05",
+      "openingBalance": 100000,
+      "emi": 10000,
+      "principal": 3000,
+      "interest": 7000,
+      "closingBalance": 97000
+     },
+     {
+      "dueDate": "2026-05-05",
+      "openingBalance": 97000,
+      "emi": 10000,
+      "principal": 3100,
+      "interest": 6900,
+      "closingBalance": 93900
+     }
+    ]
+   }
+  ],
+  "otherInvestments": [],
+  "budgets": {
+   "Household": 5000
+  },
+  "cashBuffer": 15000,
+  "chatThreads": [
+   {
+    "id": "c"
+   }
+  ],
+  "savedPrompts": [],
+  "knowledgeStore": {
+   "schemaVersion": 1,
+   "items": {}
+  },
+  "cardAnswers": [
+   {
+    "key": "k",
+    "label": "l",
+    "patch": {}
+   }
+  ],
+  "freeCashSnoozeUntil": "",
+  "profile": {
+   "profileQA": {
+    "answers": {
+     "P01": {
+      "value": {
+       "age": 40
+      }
+     }
+    }
+   },
+   "household": {
+    "me": true
+   },
+   "householdAnswered": true,
+   "priority": null,
+   "priorities": [],
+   "profileAt": {},
+   "yearlyAnswers": {}
+  }
+ }
+}

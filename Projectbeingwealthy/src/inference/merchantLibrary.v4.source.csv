@@ -1,0 +1,211 @@
+Merchant / Brand,Common bank / UPI text patterns,Category,Sub Category 1,Sign,"Suggested Sub Category 2
+(Merchant Group)",Suggested Group Type,Confidence,Notes / Rationale,Necessity,How often,Repeats every
+Zerodha,"ZERODHA, ZERODHA BROKING, RAINMATTER",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,Discount broker - SIP/lumpsum/redemption via linked bank debit or Coin. Legal Entity: Zerodha Broking Limited / Rainmatter.,,,
+Groww,"GROWW, NEXTBILLION TECHNOLOGY",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low, Legal Entity: Nextbillion Technology Private Limited.,,,
+Upstox,"UPSTOX, RKSV SECURITIES",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,,,,
+Angel One,"ANGEL ONE, ANGEL BROKING",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,,,,
+ICICI Direct,"ICICIDIRECT, ICICI SECURITIES",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,,,,
+HDFC Securities,"HDFC SECURITIES, HDFCSEC",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,,,,
+Kotak Securities,"KOTAK SECURITIES, KSTOCK",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,,,,
+5paisa,"5PAISA, 5PAISA CAPITAL",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,,,,
+Paytm Money,"PAYTM MONEY, ONE97, ONE 97 COMMUNICATIONS",Investment,Redemption,"Credit, Positive",Equities & Brokerage,category,Low,Distinct from Paytm's own wallet/UPI rails - broking arm specifically. Legal Entity: One97 Communications Limited.,,,
+Zerodha Coin,"COIN BY ZERODHA, ZERODHA COIN",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,Zerodha's direct mutual fund platform - kept separate from equity brokerage above.,,,
+HDFC Mutual Fund,"HDFC MUTUAL FUND, HDFC AMC",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,"Direct AMC-side SIP debit, as opposed to via a broker/aggregator above.",,,
+SBI Mutual Fund,"SBI MUTUAL FUND, SBI FUNDS MGMT",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,,,,
+ICICI Prudential Mutual Fund,"ICICI PRUDENTIAL AMC, ICICI PRU MF",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,,,,
+Axis Mutual Fund,"AXIS MUTUAL FUND, AXIS AMC",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,,,,
+Nippon India Mutual Fund,"NIPPON INDIA MF, RELIANCE MUTUAL FUND",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,Formerly Reliance Mutual Fund - both name forms still appear in older statements.,,,
+Kotak Mutual Fund,"KOTAK MUTUAL FUND, KOTAK MF",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,,,,
+UTI Mutual Fund,"UTI MUTUAL FUND, UTI AMC",Investment,Redemption,"Credit, Positive",Mutual Funds,category,Low,,,,
+NPS (National Pension System),"NPS, NSDL NPS, PROTEAN NPS, CRA NPS",Investment,Redemption,"Credit, Positive",Mutual Funds,,Low,Frequency/cadence is already handled specially in the app's own NPS logic - no merchant group needed.,,,
+Paytm Gold / Digital Gold,"PAYTM GOLD, PHONEPE GOLD, SAFEGOLD, MMTC PAMP",Investment,Redemption,"Credit, Positive",Digital Gold,category,Low,"Small, frequent digital gold purchases are common via multiple apps - genuinely different vendors, one purpose.",,,
+LIC,"LIC, LIFE INSURANCE CORP",Expense,Household,"Debit, Negative",Insurance Premium,,Medium,Deliberately left blank - could be an investment-oriented policy (endowment/ULIP) or a pure protection premium (Expense). Needs the person's own knowledge of their specific policy - see Methodology.,Necessary,Recurring,
+BigBasket,"BIGBASKET, BB INSTANT, SUPERMARKET GROCERY",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+DMart / D-Mart Ready,"DMART, AVENUE SUPERMART, D MART READY",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+Zepto,"ZEPTO, ZEPTOMARKETPLACE, KIRANAKART",Expense,Household,"Debit, Negative",Grocery,category,High, Legal Entity: Kiranakart Technologies / Zepto Private Limited.,Necessary,Irregular,
+Blinkit,"BLINKIT, BLINK COMMERCE, GROFERS",Expense,Household,"Debit, Negative",Grocery,category,High,Formerly Grofers - both name forms may appear. Legal Entity: Blink Commerce Private Limited (formerly Grofers).,Necessary,Irregular,
+Swiggy Instamart,"SWIGGY INSTAMART, INSTAMART, BUNDL TECHNOLOGIES",Expense,Household,"Debit, Negative",Grocery,category,High,"Distinct from plain 'Swiggy' below, which is food delivery, not grocery. Legal Entity: Swiggy Limited (formerly Bundl Technologies).",Necessary,Irregular,
+JioMart,"JIOMART, RELIANCE JIOMART",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+Nature's Basket,NATURES BASKET,Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+Reliance Fresh / Reliance Smart,"RELIANCE FRESH, RELIANCE SMART",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+Spencer's Retail,"SPENCERS RETAIL, SPENCER'S",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+More Retail,"MORE RETAIL, MORE SUPERMARKET",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+Star Bazaar,"STAR BAZAAR, TATA STARQUIK",Expense,Household,"Debit, Negative",Grocery,category,High,,Necessary,Irregular,
+"Local/regional grocery, kirana, hypermarket",(varies widely - see Notes),Expense,Household,"Debit, Negative",Grocery,category,Low,Cannot be pre-populated by name - this is exactly the gap the person's own 'suggested clusters' / manual grouping already covers well for local vendors.,Necessary,Irregular,
+Electricity - BESCOM (Bangalore),"BESCOM, BANGALORE ELECTRICITY",Expense,Household,"Debit, Negative",Electricity,category,High,State-board-specific - only relevant for that region. See Methodology re: NOT pre-setting Group Type to sameCommitment.,Necessary,Recurring,Monthly
+Electricity - Tata Power,"TATA POWER, TATAPOWER-DDL",Expense,Household,"Debit, Negative",Electricity,category,High,,Necessary,Recurring,Monthly
+Electricity - Adani Electricity,"ADANI ELECTRICITY, ADANI POWER",Expense,Household,"Debit, Negative",Electricity,category,High,,Necessary,Recurring,Monthly
+Electricity - BSES (Delhi),"BSES RAJDHANI, BSES YAMUNA",Expense,Household,"Debit, Negative",Electricity,category,High,,Necessary,Recurring,Monthly
+Electricity - MSEB / MSEDCL (Maharashtra),"MSEDCL, MAHADISCOM",Expense,Household,"Debit, Negative",Electricity,category,High,,Necessary,Recurring,Monthly
+Electricity bill (generic keyword),"ELECTRICITY BILL, ELEC BILL, POWER BILL",Expense,Household,"Debit, Negative",Electricity,category,Low,"Fallback keyword match only, for a state board not otherwise listed.",Necessary,Recurring,Monthly
+Piped gas - Mahanagar Gas,"MAHANAGAR GAS, MGL",Expense,Household,"Debit, Negative",Cooking Gas,category,High,,Necessary,Recurring,Monthly
+Piped gas - Indraprastha Gas,"INDRAPRASTHA GAS, IGL",Expense,Household,"Debit, Negative",Cooking Gas,category,High,,Necessary,Recurring,Monthly
+Piped gas - GAIL,GAIL GAS,Expense,Household,"Debit, Negative",Cooking Gas,category,High,,Necessary,Recurring,Monthly
+LPG cylinder - Indane / HP Gas / Bharat Gas,"INDANE, HP GAS, BHARATGAS, HPCL GAS, IOCL, Indian Oil",Expense,Household,"Debit, Negative",Cooking Gas,category,Low,,Necessary,Irregular,
+Water bill (generic keyword),"WATER BILL, WATER SUPPLY, JAL BOARD",Expense,Household,"Debit, Negative",Water,category,Low,Municipal water billing is too locally fragmented to pre-populate by name.,Necessary,Recurring,Monthly
+Broadband - Airtel Xstream,"AIRTEL XSTREAM, AIRTEL BROADBAND",Expense,Household,"Debit, Negative",Broadband/Internet,category,High,,Necessary,Recurring,Monthly
+Broadband - JioFiber,"JIOFIBER, JIO FIBER",Expense,Household,"Debit, Negative",Broadband/Internet,category,High,,Necessary,Recurring,Monthly
+Broadband - ACT Fibernet,"ACT FIBERNET, ATRIA CONVERGENCE",Expense,Household,"Debit, Negative",Broadband/Internet,category,High,,Necessary,Recurring,Monthly
+Broadband - Hathway,"HATHWAY, HATHWAY CABLE",Expense,Household,"Debit, Negative",Broadband/Internet,category,High,,Necessary,Recurring,Monthly
+Broadband - Excitel,EXCITEL BROADBAND,Expense,Household,"Debit, Negative",Broadband/Internet,category,Medium,,Necessary,Recurring,Monthly
+DTH - Tata Play,"TATA PLAY, TATA SKY",Expense,Household,"Debit, Negative",DTH/Cable TV,category,High,Formerly Tata Sky - both name forms may appear.,Lifestyle,Recurring,Monthly
+DTH - Dish TV,"DISH TV, DISHTV",Expense,Household,"Debit, Negative",DTH/Cable TV,category,High,,Lifestyle,Recurring,Monthly
+DTH - Airtel Digital TV,AIRTEL DIGITAL TV,Expense,Household,"Debit, Negative",DTH/Cable TV,category,High,,Lifestyle,Recurring,Monthly
+DTH - Sun Direct,SUN DIRECT,Expense,Household,"Debit, Negative",DTH/Cable TV,category,High,,Lifestyle,Recurring,Monthly
+Domestic help / maid / cook,Domestic help / maid / cook,Expense,Household,"Debit, Negative",Household Help,,Medium,"Inherently a person-to-person payment, not a merchant - can't be pre-populated at all; category/sub1 correct, no group suggested.",Necessary,Recurring,Monthly
+Rent,"RENT, HOUSE RENT, RENT PAYMENT",Expense,Household,"Debit, Negative",Rent,,Low,"Keyword-based, not merchant-based - landlord names are person-specific. Already covered by the app's existing seed rules.",Necessary,Recurring,Monthly
+Netflix,NETFLIX,Expense,Personal,"Debit, Negative",Subscription,,High,"Deliberately NOT grouped with other OTT services - see Methodology: each is already its own clean, single monthly charge, so grouping would only blur visibility, not help pattern-learning.",Lifestyle,Recurring,Monthly
+Amazon Prime Video / Prime,"AMAZON PRIME, PRIME VIDEO",Expense,Personal,"Debit, Negative",Subscription,,High,Same reasoning as Netflix above.,Lifestyle,Recurring,Monthly
+Disney+ Hotstar,"HOTSTAR, DISNEY HOTSTAR",Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+SonyLIV,SONYLIV,Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+ZEE5,ZEE5,Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+JioCinema,JIOCINEMA,Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+Spotify,SPOTIFY,Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+Apple Music,"APPLE.COM/BILL, APPLE MUSIC",Expense,Personal,"Debit, Negative",Subscription,,High,"Apple billing text is often just 'APPLE.COM/BILL' with no service name - could be Music, iCloud, App Store, or Apple One. Left ungrouped and Low-confidence-adjacent for this reason.",Lifestyle,Recurring,Monthly
+YouTube Premium,"YOUTUBE PREMIUM, GOOGLE YOUTUBE",Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+Audible,AUDIBLE,Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+Google One / Google Storage/ Google Play,"GOOGLE ONE, GOOGLE STORAGE, GOOGLE PLAY, GOOGLEPLAY, GOOGLE CLOUD",Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+iCloud,"APPLE.COM/BILL, ICLOUD",Expense,Personal,"Debit, Negative",Subscription,,Medium,Same Apple billing-text ambiguity as Apple Music above.,Lifestyle,Recurring,Monthly
+Microsoft 365,"MICROSOFT 365, MSFT",Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+Adobe Creative Cloud,"ADOBE, ADOBE CREATIVE CLOUD",Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+ChatGPT Plus / Claude Pro / AI subscriptions,"OPENAI, ANTHROPIC, CHATGPT",Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+LinkedIn Premium,LINKEDIN PREMIUM,Expense,Personal,"Debit, Negative",Subscription,,High,,Lifestyle,Recurring,Monthly
+Swiggy (food delivery),SWIGGY,Expense,Personal,"Debit, Negative",Eating Out,category,Medium,"Plain 'Swiggy' (not Instamart) is food delivery, not grocery - kept as a separate suggested group from Grocery above. The person's own data may reasonably choose to merge these; this is the generic, textbook default.",Lifestyle,Irregular,
+Zomato,"ZOMATO, ETERNAL LIMITED",Expense,Personal,"Debit, Negative",Eating Out,category,High, Legal Entity: Eternal Limited (formerly Zomato Limited).,Lifestyle,Irregular,
+EatSure / Box8 / Faasos,"EATSURE, BOX8, FAASOS, REBEL FOODS",Expense,Personal,"Debit, Negative",Eating Out,category,Medium,,Lifestyle,Irregular,
+Uber,"UBER, UBER INDIA",Expense,Personal,"Debit, Negative",Transport,category,Medium, Legal Entity: Uber India Systems Private Limited.,Necessary,Irregular,
+Ola,"OLA, OLACABS, ANI TECHNOLOGIES",Expense,Personal,"Debit, Negative",Transport,category,High, Legal Entity: ANI Technologies Private Limited.,Necessary,Irregular,
+Rapido,"RAPIDO, ROPPEN TRANSPORT",Expense,Personal,"Debit, Negative",Transport,category,Medium, Legal Entity: Roppen Transportation Services Private Limited.,Necessary,Irregular,
+Namma Yatri,"NAMMA YATRI, MOVING TECH",Expense,Personal,"Debit, Negative",Transport,category,Medium, Legal Entity: Moving Tech Innovations Private Limited.,Necessary,Irregular,
+BluSmart,BLUSMART,Expense,Personal,"Debit, Negative",Transport,category,Medium,,Necessary,Irregular,
+Indian Oil (IOCL),"INDIAN OIL, IOCL, IOC PETROL",Expense,Personal,"Debit, Negative",Fuel,category,Medium,,Necessary,Irregular,
+Bharat Petroleum (BPCL),"BHARAT PETROLEUM, BPCL",Expense,Personal,"Debit, Negative",Fuel,category,High,,Necessary,Irregular,
+Hindustan Petroleum (HPCL),"HINDUSTAN PETROLEUM, HPCL",Expense,Personal,"Debit, Negative",Fuel,category,High,,Necessary,Irregular,
+Shell,"SHELL, SHELL PETROL",Expense,Personal,"Debit, Negative",Fuel,category,High,,Necessary,Irregular,
+Nayara Energy,"NAYARA ENERGY, ESSAR PETROL",Expense,Personal,"Debit, Negative",Fuel,category,Medium,Formerly Essar - both name forms may appear.,Necessary,Irregular,
+Amazon (general shopping),"AMAZON, AMAZON.IN, AMAZON PAY",Expense,Personal,"Debit, Negative",Shopping,,Medium,"Deliberately left uncategorized at Category level - Amazon spans genuine Expense/Shopping, Investment (rare), and even Bill payments via Amazon Pay. Needs per-transaction judgment; see Methodology.",Lifestyle,Irregular,
+Flipkart,"FLIPKART, FLIPKART INTERNET, Ekart",Expense,Personal,"Debit, Negative",Shopping,category,High, Legal Entity: Flipkart Internet Private Limited.,Lifestyle,Irregular,
+Myntra,"MYNTRA, MYNTRA DESIGNS",Expense,Personal,"Debit, Negative",Shopping,category,High, Legal Entity: Myntra Designs Private Limited.,Lifestyle,Irregular,
+Ajio,"AJIO, RELIANCE AJIO",Expense,Personal,"Debit, Negative",Shopping,category,High, Legal Entity: Reliance Retail Limited.,Lifestyle,Irregular,
+Nykaa,"NYKAA, FSN E-COMMERCE",Expense,Personal,"Debit, Negative",Shopping,category,High, Legal Entity: FSN E-Commerce Ventures Limited.,Lifestyle,Irregular,
+Meesho,MEESHO,Expense,Personal,"Debit, Negative",Shopping,category,High,,Lifestyle,Irregular,
+Tata Cliq,"TATA CLIQ, TATACLIQ, TATA UNISTORE",Expense,Personal,"Debit, Negative",Shopping,category,High, Legal Entity: Tata Unistore Limited.,Lifestyle,Irregular,
+Croma,"CROMA, INFINITY RETAIL",Expense,Personal,"Debit, Negative",Shopping,category,High,,Lifestyle,Irregular,
+Reliance Digital,RELIANCE DIGITAL,Expense,Personal,"Debit, Negative",Shopping,category,High,,Lifestyle,Irregular,
+Airtel (mobile),"AIRTEL, BHARTI AIRTEL",Expense,Personal,"Debit, Negative",Mobile,,High,"Deliberately NOT grouped - most households have one line per provider, so a group adds no aggregation value; see Methodology. If the person has multiple family lines, they may prefer to group these themselves.",Necessary,Recurring,
+Jio (mobile),"JIO, RELIANCE JIO, RJIL",Expense,Personal,"Debit, Negative",Mobile,,High,,Necessary,Recurring,
+Vi (Vodafone Idea),"VI, VODAFONE IDEA, VODAFONE",Expense,Personal,"Debit, Negative",Mobile,,High,,Necessary,Recurring,
+BSNL,BSNL,Expense,Personal,"Debit, Negative",Mobile,,High,,Necessary,Recurring,
+PharmEasy,"PHARMEASY, API HOLDINGS",Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,,Necessary,Irregular,
+Tata 1mg,"1MG, TATA 1MG",Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,,Necessary,Irregular,
+Netmeds,"NETMEDS, DADHA PHARMA",Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,,Necessary,Irregular,
+Apollo Pharmacy,APOLLO PHARMACY,Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,,Necessary,Irregular,
+MedPlus,"MEDPLUS, MEDPLUS HEALTH",Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,,Necessary,Irregular,
+Practo (consultation booking),PRACTO,Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,,Necessary,Irregular,
+Cult.fit / CureFit,"CULTFIT, CURE.FIT, CULT.FIT",Expense,Personal,"Debit, Negative",Fitness,category,High,,Lifestyle,Recurring,Monthly
+Gold's Gym,GOLDS GYM,Expense,Personal,"Debit, Negative",Fitness,category,High,,Lifestyle,Recurring,Monthly
+Anytime Fitness,ANYTIME FITNESS,Expense,Personal,"Debit, Negative",Fitness,category,Low,,Lifestyle,Recurring,Monthly
+Decathlon,DECATHLON,Expense,Personal,"Debit, Negative",Shopping,category,Medium,"Sporting goods retailer, not a membership - grouped here as the closest fit, but genuinely borderline vs. general Shopping.",Lifestyle,Irregular,
+BYJU'S,"BYJUS, THINK AND LEARN",Expense,Personal,"Debit, Negative",Education,category,Medium,,Necessary,,
+Unacademy,UNACADEMY,Expense,Personal,"Debit, Negative",Education,category,Medium,,Necessary,,
+Vedantu,VEDANTU,Expense,Personal,"Debit, Negative",Education,category,Medium,,Necessary,,
+upGrad,UPGRAD,Expense,Personal,"Debit, Negative",Education,category,High,,Lifestyle,,
+Coursera,COURSERA,Expense,Personal,"Debit, Negative",Education,category,High,,Lifestyle,,
+Udemy,UDEMY,Expense,Personal,"Debit, Negative",Education,category,High,,Lifestyle,Irregular,
+Physics Wallah,"PHYSICS WALLAH, PW",Expense,Personal,"Debit, Negative",Education,category,Medium,,Necessary,,
+MakeMyTrip,"MAKEMYTRIP, MMT, MAKEMYTRIP INDIA, Make My Trip, Make my Trip",Expense,Personal,"Debit, Negative",Travel,category,High, Legal Entity: MakeMyTrip (India) Private Limited.,Lifestyle,Irregular,
+Yatra,"YATRA, YATRA ONLINE",Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Goibibo,GOIBIBO,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Cleartrip,CLEARTRIP,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+IRCTC (train booking),IRCTC,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+IndiGo,"INDIGO, INTERGLOBE AVIATION",Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Air India,AIR INDIA,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+SpiceJet,SPICEJET,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Vistara,"VISTARA, TATA SIA AIRLINES",Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+OYO,"OYO, OYO ROOMS",Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Airbnb,AIRBNB,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Booking.com,BOOKING.COM,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+Agoda,AGODA,Expense,Personal,"Debit, Negative",Travel,category,High,,Lifestyle,Irregular,
+HDFC Life,"HDFC LIFE, HDFC LIFE INSURANCE",Expense,Personal,"Debit, Negative",Insurance Premium,category,Medium,,Necessary,Recurring,
+ICICI Prudential Life,"ICICI PRU LIFE, ICICI PRUDENTIAL LIFE",Expense,Personal,"Debit, Negative",Insurance Premium,category,Medium,,Necessary,Recurring,
+Max Life Insurance,MAX LIFE,Expense,Personal,"Debit, Negative",Insurance Premium,category,Medium,,Necessary,Recurring,
+Star Health Insurance,STAR HEALTH,Expense,Personal,"Debit, Negative",Insurance Premium,category,High,,Necessary,Recurring,
+HDFC ERGO,HDFC ERGO,Expense,Personal,"Debit, Negative",Insurance Premium,category,High,,Necessary,Recurring,
+Bajaj Allianz,BAJAJ ALLIANZ,Expense,Personal,"Debit, Negative",Insurance Premium,category,High,,Necessary,Recurring,
+ACKO,"ACKO, ACKO GENERAL INSURANCE",Expense,Personal,"Debit, Negative",Insurance Premium,category,High,,Necessary,Recurring,
+Policybazaar (aggregator),"POLICYBAZAAR, PB FINTECH",Expense,Household,"Debit, Negative",Insurance Premium,,Medium,"An aggregator/marketplace, not the insurer itself - the actual policy issuer is usually the more useful merchant to record, when identifiable from the same transaction.",Necessary,Recurring,
+Credit card bill payment (generic),"CC PAYMENT, CREDIT CARD PAYMENT, BILLDESK CC",Transfer,Debt Payment,"Debit, Negative",,,High,"Already covered by the app's existing seed rules (""credit card payment"", ""cc payment"") - listed here for completeness, not a new addition. Legal Entity: Dreamplug Technologies Private Limited.",,,
+Self / own-account transfer (generic),"SELF TRANSFER, OWN ACCOUNT, IMPS SELF, NEFT SELF",Transfer,Self,"Debit, Negative",,,Medium,Already covered by the app's existing seed rules - listed for completeness.,,,
+Salary (generic keyword),"SALARY, SAL CREDIT",Income,Salary,"Credit, Positive",Income - Salary,,Low,Employer names are inherently person-specific and cannot be pre-populated by a generic library - already covered by the app's existing pattern-based seed rules.,,,
+Interest credit (generic keyword),"INTEREST CREDIT, INT.PD, INT CR, Interest Payout",Income,Interest,"Credit, Positive",Income - Interest,,Low,"Bank-specific interest-credit phrasing varies but is pattern-based, not merchant-based - already covered.",,,
+Dividend credit (generic keyword),"DIVIDEND, DIV CREDIT",Income,Dividend,"Credit, Positive",Income - Dividend,,Low,Already covered.,,,
+BB Now / BigBasket Instant,"BBNOW, BIGBASKET NOW",Expense,Household,"Debit, Negative",Grocery,category,High,Quick commerce arm of BigBasket / Tata.,Necessary,Irregular,
+Country Delight,"COUNTRY DELIGHT, COUNTRYDELIGHT, DAILY DAIRY, BEEHIVE CAPITAL",Expense,Household,"Debit, Negative",Grocery,category,High,Daily milk and fresh produce subscription. Legal Entity: Beehive Capital Advisors Private Limited.,Necessary,,
+BBDaily / DailyNinja,"BBDAILY, DAILYNINJA",Expense,Household,"Debit, Negative",Grocery,category,High,Subscription grocery & milk delivery service.,Necessary,,
+NETC Fastag / Tolls,"NETC FASTAG, IHMCL, FASTAG, NHAI, PAYTM FASTAG",Expense,Personal,"Debit, Negative",Transport,category,High,Automated highway toll payments.,Necessary,Irregular,
+Metro Rail (BMRCL / DMRC / MMOPL),"BMRCL, DMRC, MMOPL, MAHA METRO, METRO RECHARGE",Expense,Personal,"Debit, Negative",Transport,category,High,City metro train smartcard recharges and QR tickets.,Necessary,Irregular,
+InDrive,"INDRIVE, INDRIVER",Expense,Personal,"Debit, Negative",Transport,category,Medium,Ride-hailing aggregator.,Necessary,Irregular,
+Park+,"PARK+, PARKPLUS, PARKING",Expense,Personal,"Debit, Negative",Transport,category,Medium,"Parking payments, Fastag recharge, and auto utility app.",Necessary,Irregular,
+redBus / AbhiBus,"REDBUS, ABHIBUS, BUS INDIA",Expense,Personal,"Debit, Negative",Travel,category,High,Inter-city bus ticketing platform.,Lifestyle,Irregular,
+Bajaj Finance / Finserv EMI,"BAJAJ FINANCE, BAJAJ FINSERV, BAJAJ AUTO FIN",Transfer,Debt Payment,"Debit, Negative",,category,Medium,Consumer durable loans and personal loan EMI payments.,,,
+Home First / Housing Finance EMI,"HOME FIRST, LIC HOUSING, HDFC HOME LOAN, CANFIN",Transfer,Debt Payment,"Debit, Negative",,category,Medium,Home loan EMI debits.,,,
+OneCard / Slice / Uni Card Repayment,"ONECARD, SLICE, UNI CARD, CREDITBEE, CHEQ, FPL TECHNOLOGIES",Transfer,Debt Payment,"Debit, Negative",,category,Medium,Fintech credit cards / Pay-Later repayments.,,,
+Niva Bupa Health Insurance,"NIVA BUPA, MAX BUPA",Expense,Personal,"Debit, Negative",Insurance Premium,category,High,Standalone health insurance provider.,Necessary,Recurring,
+Care Health Insurance,"CARE HEALTH, RELIGARE HEALTH",Expense,Personal,"Debit, Negative",Insurance Premium,category,High,Standalone health insurance provider.,Necessary,Recurring,
+Tata AIG / Go Digit,"TATA AIG, DIGIT INSURANCE, GO DIGIT",Expense,Personal,"Debit, Negative",Insurance Premium,category,High,"General, motor, and health insurance.",Necessary,Recurring,
+Dr. Lal PathLabs / Metropolis / Thyrocare,"LAL PATHLABS, METROPOLIS, THYROCARE, REDCLIFFE",Expense,Personal,"Debit, Negative",Health & Pharmacy,category,High,Diagnostic lab chains and home sample collection.,Necessary,Irregular,
+Starbucks / Third Wave Coffe / Blue Tokai,"STARBUCKS, THIRD WAVE COFFEE, BLUE TOKAI, TATA STARBUCKS, 3RD WAVE",Expense,Personal,"Debit, Negative",Eating Out,category,High,Specialty coffee and cafe chains.,Lifestyle,Irregular,
+McDonald's / Domino's / KFC,"WESTLIFE, JUBILANT FOODWORKS, DEVYANI, SAPPHIRE, MCDONALDS, DOMINOS, KFC",Expense,Personal,"Debit, Negative",Eating Out,category,High,Major quick-service restaurant (QSR) chains.,Lifestyle,Irregular,
+Zara / H&M / Uniqlo,"ZARA, H&M, H AND M, UNIQLO",Expense,Personal,"Debit, Negative",Shopping,category,High,Fast-fashion retail stores and e-commerce.,Lifestyle,Irregular,
+Trends / Westside / Max Fashion,"RELIANCE TRENDS, TRENT, WESTSIDE, MAX FASHION, LANDMARK GROUP",Expense,Personal,"Debit, Negative",Shopping,category,High,Departmental apparel retail.,Lifestyle,Irregular,
+Tira / Purplle / Mamaearth,"TIRA BEAUTY, PURPLLE, MAMAEARTH, HONASA",Expense,Personal,"Debit, Negative",Shopping,category,High,Beauty and personal care e-commerce.,Lifestyle,Irregular,
+Wint Wealth / Grip Invest / Dezerv,"WINT WEALTH, GRIP INVEST, DEZERV",Investment,Redemption,"Credit, Positive",Fixed Income & Bonds,category,Low,"Bonds, corporate debt, and curated wealth management platforms.",,,
+Snabbit,"SNABBIT, MAESTRO SOLUTIONS, MAESTRO SOLUTIONS PVT LTD",Expense,Household,"Debit, Negative",Household Help,category,High,Legal Entity: Maestro Solutions Private Limited. Home services / quick delivery.,Necessary,Irregular,
+Delhivery,Delhivery,Expense,Personal,"Debit, Negative",,,Low,,Lifestyle,Irregular,
+Uncle Delivery,Uncle Delivery,Expense,Personal,"Debit, Negative",Transport,,Low,,Necessary,Irregular,
+Razorpay,"RAZORPAY, RZPX, RAZORPAY SOFTWARE",Expense,Personal,"Debit, Negative",Payment Gateway,category,Low,Legal Entity: Razorpay Software Private Limited. Aggregator / Payment Gateway.,,,
+Lenskart,"LENSKART, LENSKART SOLUTIONS",Expense,Personal,"Debit, Negative",Shopping,category,High,Legal Entity: Lenskart Solutions Private Limited.,Necessary,Irregular,
+Urban Company / UrbanClap,"URBAN COMPANY, URBANCLAP",Expense,Household,"Debit, Negative",Home Services,category,High,Legal Entity: UrbanClap Technologies India Private Limited.,Lifestyle,Irregular,
+BookMyShow,"BOOKMYSHOW, BIG TREE ENTERTAINMENT, BIGTREE",Expense,Personal,"Debit, Negative",Entertainment,category,High,Legal Entity: Big Tree Entertainment Private Limited.,Lifestyle,Irregular,
+Mygate,"MYGATE, VIVISH TECHNOLOGIES",Expense,Household,"Debit, Negative",Housing & Maintenance,category,High,Legal Entity: Vivish Technologies Private Limited.,Necessary,Recurring,
+NoBroker / NoBrokerhood,"NOBROKER, NOBROKERHOOD, NOBROKER TECHNOLOGIES",Expense,Household,"Debit, Negative",Housing & Maintenance,category,Medium,Legal Entity: NoBroker Technologies Solutions Private Limited.,Necessary,Recurring,
+Zerodha,"ZERODHA, ZERODHA BROKING, RAINMATTER",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,Discount broker - SIP/lumpsum/redemption via linked bank debit or Coin. Legal Entity: Zerodha Broking Limited / Rainmatter.,,,
+Groww,"GROWW, NEXTBILLION TECHNOLOGY",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low, Legal Entity: Nextbillion Technology Private Limited.,,,
+Upstox,"UPSTOX, RKSV SECURITIES",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,,,,
+Angel One,"ANGEL ONE, ANGEL BROKING",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,,,,
+ICICI Direct,"ICICIDIRECT, ICICI SECURITIES",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,,,,
+HDFC Securities,"HDFC SECURITIES, HDFCSEC",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,,,,
+Kotak Securities,"KOTAK SECURITIES, KSTOCK",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,,,,
+5paisa,"5PAISA, 5PAISA CAPITAL",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,,,,
+Paytm Money,"PAYTM MONEY, ONE97, ONE 97 COMMUNICATIONS",Investment,"Add, Expense","Debit, Negative",Equities & Brokerage,category,Low,Distinct from Paytm's own wallet/UPI rails - broking arm specifically. Legal Entity: One97 Communications Limited.,,,
+Zerodha Coin,"COIN BY ZERODHA, ZERODHA COIN",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,Zerodha's direct mutual fund platform - kept separate from equity brokerage above.,,,
+HDFC Mutual Fund,"HDFC MUTUAL FUND, HDFC AMC",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,"Direct AMC-side SIP debit, as opposed to via a broker/aggregator above.",,,
+SBI Mutual Fund,"SBI MUTUAL FUND, SBI FUNDS MGMT",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,,,,
+ICICI Prudential Mutual Fund,"ICICI PRUDENTIAL AMC, ICICI PRU MF",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,,,,
+Axis Mutual Fund,"AXIS MUTUAL FUND, AXIS AMC",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,,,,
+Nippon India Mutual Fund,"NIPPON INDIA MF, RELIANCE MUTUAL FUND",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,Formerly Reliance Mutual Fund - both name forms still appear in older statements.,,,
+Kotak Mutual Fund,"KOTAK MUTUAL FUND, KOTAK MF",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,,,,
+UTI Mutual Fund,"UTI MUTUAL FUND, UTI AMC",Investment,Add,"Debit, Negative",Mutual Funds,category,Low,,,,
+NPS (National Pension System),"NPS, NSDL NPS, PROTEAN NPS, CRA NPS",Investment,Add,"Debit, Negative",Mutual Funds,,Low,Frequency/cadence is already handled specially in the app's own NPS logic - no merchant group needed.,,,
+Paytm Gold / Digital Gold,"PAYTM GOLD, PHONEPE GOLD, SAFEGOLD, MMTC PAMP",Investment,Add,"Debit, Negative",Digital Gold,category,Low,"Small, frequent digital gold purchases are common via multiple apps - genuinely different vendors, one purpose.",,,
+Bank Charges,"CHRG DEBIT CARD,CHRG ON,CHRG ON VALUE,CHRG GST FOR",Expense,Personal,"Debit, Negative",Bank Charges,,Medium,,Necessary,Recurring,
+Lulu Hypermarket,"LULU HYPERMARKET, LULU RETAIL, LU Lu",Expense,Household,"Debit, Negative",Grocery,category,High,Major hypermarket chain in Bangalore (Global Mall / Orion).,Necessary,Irregular,
+Spar Hypermarket,"SPAR HYPERMARKET, SPAR RETAIL, MAX HYPERMARKETS",Expense,Household,"Debit, Negative",Grocery,category,High,Landmark / Max Hypermarkets operational across Bangalore.,Necessary,Irregular,
+Star Bazaar (Tata),"STAR BAZAAR, TRENT HYPERMARKET, STAR EXTRA",Expense,Household,"Debit, Negative",Grocery,category,High,Tata Trent hypermarket and supermarket chain.,Necessary,Irregular,
+Nilgiris Supermarket,"NILGIRIS, NILGIRIS SUPERMARKET",Expense,Household,"Debit, Negative",Grocery,category,High,Iconic South Indian grocery and supermarket chain.,Necessary,Irregular,
+Vishal Mega Mart,VISHAL MEGA MART,Expense,Personal,"Debit, Negative",Shopping,category,High,Value retail and hypermarket chain in Bangalore.,Lifestyle,Irregular,
+Byg Brewski Brewing Company,"BYG BREWSKI, BYG BREW, SPOONFUL OF SUGAR",Expense,Personal,"Debit, Negative",Eating Out,category,High,"Popular mega-brewery and dining venue in Sarjapur & Hennur, Bangalore.",Lifestyle,Irregular,
+Toit Brewpub,"TOIT, TOIT BREWPUB",Expense,Personal,"Debit, Negative",Eating Out,category,High,"Iconic craft microbrewery in Indiranagar, Bangalore.",Lifestyle,Irregular,
+Windmills Craftworks,"WINDMILLS CRAFTWORKS, WINDMILLS",Expense,Personal,"Debit, Negative",Eating Out,category,High,Fine dining microbrewery and jazz theater in Whitefield.,Lifestyle,Irregular,
+Toscano,"TOSCANO, TOSCANO RESTAURANT, UB CITY",Expense,Personal,"Debit, Negative",Eating Out,category,High,Premium Italian restaurant chain across Bangalore.,Lifestyle,Irregular,
+Adyar Ananda Bhavan,"ADYAR ANANDA BHAVAN, SRI ADYAR ANANDA",Expense,Personal,"Debit, Negative",Eating Out,category,High,Ubiquitous South Indian vegetarian restaurant and sweets chain.,Lifestyle,Irregular,
+Mani's Dum Biryani,"MANIS DUM BIRYANI, MANI BIRYANI",Expense,Personal,"Debit, Negative",Eating Out,category,High,Beloved biryani brand across Bangalore.,Lifestyle,Irregular,
+Andhra Gunpowder,ANDHRA GUNPOWDER,Expense,Personal,"Debit, Negative",Eating Out,category,High,Popular Andhra dining and delivery brand in Bangalore.,Lifestyle,Irregular,
+Nandhana Palace,"NANDHANA PALACE, NANDHANA RESTAURANT",Expense,Personal,"Debit, Negative",Eating Out,category,High,Major Andhra meal and biryani restaurant chain in Bangalore.,Lifestyle,Irregular,
+R Rameshwaram Cafe,"RAMESHWARAM CAFE, THE RAMESHWARAM CAFE",Expense,Personal,"Debit, Negative",Eating Out,category,High,Iconic high-footfall South Indian tiffin room chain in Bangalore.,Lifestyle,Irregular,
+CRED (Credit Card Payment),"CRED, DREAMPLUG, DREAMPLUG TECHNOLOGIES, CRED CLUB",Transfer,Debt Payment,"Debit, Negative",,financial_service,Medium,Primary credit card bill payment platform.,,,
+HDFC Credit Card Payment,"HDFC CREDIT CARD, HDFC CC PAYMENT, HDFC CARD PAYMENT",Transfer,Debt Payment,"Debit, Negative",,financial_institution,High,Direct credit card bill settlement for HDFC Bank cards.,,,
+SBI Card / Credit Card Payment,"SBI CARD, SBICARD, SBI CARDS AND PAYMENT, GE CAPITAL",Transfer,Debt Payment,"Debit, Negative",,financial_institution,High,SBI Card repayment via BBPS / UPI / Auto-debit.,,,
+ICICI Credit Card Payment,"ICICI CREDIT CARD, ICICI CC PAYMENT",Transfer,Debt Payment,"Debit, Negative",,financial_institution,High,ICICI Bank credit card settlement.,,,
+Axis Bank Credit Card Payment,"AXIS CREDIT CARD, AXIS CC PAYMENT",Transfer,Debt Payment,"Debit, Negative",,financial_institution,High,Axis Bank credit card settlement.,,,
+American Express (Amex),"AMERICAN EXPRESS, AMEX, AMEX INDIA",Transfer,Debt Payment,"Debit, Negative",,financial_institution,High,Amex credit card bill repayment.,,,

@@ -1,0 +1,63 @@
+// C8 (backlog 772, 762): the retirement planner. (Header of the A4 test, reused.) A new long goal stores its own defined fields (state, last looked at, target date, how the amount
+// was entered, whether each rate is still the app's suggestion, the return choice), its monthly figure uses the true annual
+// rate, and the card says what it assumed and how the figure was worked out.
+const { chromium } = require("/home/claude/.npm-global/lib/node_modules/playwright");
+const { execFileSync } = require("child_process"); const path = require("path");
+(async () => {
+  if (!process.env.NO_BUILD) execFileSync(path.join(__dirname, "appharness/build.sh"), { stdio: "inherit" });
+  const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1100, height: 1100 } }); const p = await ctx.newPage(); const nav = require("./home-nav.cjs"); nav.install(p);
+  let fail = 0; p.on("pageerror", (e) => { fail++; console.log("PAGE ERROR:", e.message.slice(0, 300)); });
+  const ok = (l, c, x) => { if (!c) { fail++; console.log("FAIL:", l, x === undefined ? "" : JSON.stringify(x).slice(0, 600)); } else console.log("ok  :", l); };
+  const today = new Date().toISOString().slice(0, 10);
+  const ago = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  const acct = { id: "main", institution: "Main Bank", nickname: "Main Bank", type: "bank", uploadHistory: [], lastKnownBalance: 50000, balanceHistory: [{ date: ago(3), asOfDate: ago(3), balance: 50000 }] };
+  const data = { accounts: [acct], transactions: [], goals: [], rules: [], merchantAliases: [], budgets: {}, cashBuffer: 100000, holdingSnapshots: [], household: { me: true, partner: true }, householdAnswered: true, priority: "home", priorities: ["home"] };
+  await ctx.addInitScript((d) => { if (localStorage.getItem("seeded")) return; localStorage.setItem("seeded", "1");
+    localStorage.setItem("being-wealthy:appData", JSON.stringify(d)); localStorage.setItem("being-wealthy:experience", JSON.stringify("new")); localStorage.setItem("being-wealthy:hasSeenTutorial", "true"); }, data);
+  await p.goto("file://" + path.join(__dirname, "appharness/index.html")); await p.waitForTimeout(2500);
+  await p.click('button:has-text("Skip tour")', { timeout: 1500 }).catch(() => {});
+  const stored = async () => { await p.waitForTimeout(1000); return p.evaluate(() => JSON.parse(localStorage.getItem("being-wealthy:appData"))); };
+  const idbGet = (p, key) => p.evaluate((k) => new Promise((res) => { const r = indexedDB.open("being-wealthy-model"); r.onerror = () => res(null); r.onsuccess = () => { const d = r.result; if (!d.objectStoreNames.contains("collections")) { d.close(); return res(null); } const q = d.transaction("collections").objectStore("collections").get(k); q.onsuccess = () => { d.close(); res(q.result === undefined ? null : q.result); }; q.onerror = () => { d.close(); res(null); }; }; }), key);
+  const text = () => p.evaluate(() => document.body.innerText);
+
+  await p.click('button:has-text("Goals")'); await p.waitForTimeout(400);
+  await p.click('button:has-text("New goal"), button:has-text("Set your first goal")'); await p.waitForTimeout(300);
+  await p.selectOption("select", "retirement"); await p.fill('input[placeholder*="Aanya"]', "Retire at 60");
+  ok("the years box is not asked for retirement (the ages decide it)", !!(await p.$('[data-testid="ret-when-note"]')) && !(await p.$('input[placeholder="e.g. 10"]')));
+  await p.click('button:has-text("Continue")'); await p.waitForTimeout(300);
+  let t = await text();
+  ok("the retirement step shows the three confirmations", /1\. Your age/.test(t) && /2\. What you spend/.test(t) && /3\. How big a cushion/.test(t), t.slice(0, 500));
+  ok("with no ages yet it asks for them instead of showing a number", /Fill in the ages and your spending/.test(t));
+  await p.fill('[data-testid="ret-age"]', "35"); await p.fill('[data-testid="ret-retire-age"]', "60"); await p.fill('[data-testid="ret-spend"]', "60000");
+  await p.click('[data-testid="ret-more"] summary'); await p.fill('[data-testid="ret-inflation"]', "6"); await p.click('[data-testid="ret-return-before"] [data-testid="return-balanced"]'); await p.waitForTimeout(300);
+  t = await text();
+  ok("the answer in words: spending at 60 is about 2,57,512 a month and the medium pot about 8.83 crore", /spending about ₹2,57,512 a month/.test(t) && /about ₹8\.83 crore/.test(t) && /big cushion ₹10\.3 crore/.test(t), t.slice(0, 1500));
+  ok("with nothing set aside the monthly amount is 71,587", /put in ₹71,587 a month/.test(t), t.slice(0, 1500));
+  ok("each cushion shows its pot and how long it lasts; no word 'withdrawal rate' on the main screen", /Big cushion/.test(t) && /Small cushion/.test(t) && /lasts until about age/.test(t) && !/withdrawal rate/i.test(t.split("More details")[0]), t.slice(0, 900));
+  ok("the assumptions are stated", !!(await p.$('[data-testid="retirement-assumes"]')) && /Assumes prices rise 6% a year/.test(t), t.slice(-600));
+  await p.fill('[data-testid="ret-saved"]', "1200000"); await p.fill('[data-testid="ret-stepup"]', "7"); await p.waitForTimeout(300); t = await text();
+  ok("with 12 lakh set aside and a 7% yearly raise: 61,045 flat, or start at 33,309", /set aside, which grows to about ₹1\.3 crore/.test(t) && /put in ₹61,045 a month, or start at ₹33,309 and raise it 7% every year/.test(t), t.slice(0, 1600));
+  await p.fill('[data-testid="ret-return-after"]', "6"); await p.waitForTimeout(300); t = await text();
+  ok("lower returns after retiring warn that the medium and small cushions run out before 90", !!(await p.$('[data-testid="cushion-warn-medium"]')) && !!(await p.$('[data-testid="cushion-warn-small"]')) && !(await p.$('[data-testid="cushion-warn-big"]')) && /Warning: with this cushion the money runs out at about age 87/.test(t), t.slice(0, 1800));
+  await p.fill('[data-testid="ret-return-after"]', "8");
+  await p.click('[data-testid="cushion-big"] input'); await p.waitForTimeout(200);
+  await p.click('button:has-text("Continue")'); await p.waitForTimeout(300);
+  await p.click('button:has-text("Create goal")'); await p.waitForTimeout(600);
+  let d = await stored(); let g = d.goals.find((x) => x.name === "Retire at 60");
+  ok("the goal is stored with the pot as the amount on the date, rates in step, and the whole plan in the retirement block", g && g.type === "retirement" && g.amountBasis === "onDate" && Math.abs(g.costToday - 103004897) < 3000 && g.returnRate === 10 && g.inflationRate === 6 && g.yearsToGoal === 25 && g.retirement && g.retirement.cushion === "big" && g.retirement.withdrawalRatePct === 3 && g.retirement.retireAge === 60 && g.retirement.ageAtStart === 35 && g.retirement.savedToday === 1200000 && g.sipStepUpPct === 7, g);
+  const goals = await idbGet(p, "goals"); const sg = goals && Object.values(goals).find((x) => x.name === "Retire at 60");
+  ok("in the store the retirement block is a defined field, not a leftover", sg && sg.retirement && sg.retirement.cushion === "big" && !(sg.legacy && sg.legacy.retirement), sg);
+  await p.click('button:has-text("Goals")'); await p.waitForTimeout(600); await p.click('[data-testid="goal-tile"]'); await p.waitForTimeout(600); t = await text();
+  const slideR = (sel, v) => p.$eval(sel, (el, v) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(el, String(v)); el.dispatchEvent(new Event("input", { bubbles: true })); }, v);
+  ok("the goal opens as the retirement planner page with the pot, a chart by age and the three cushions", !!(await p.$('[data-testid="retirement-page"]')) && !!(await p.$('[data-testid="ret-chart"]')) && !!(await p.$('[data-testid="ret-cushions"]')) && /Retire at 60/.test(t) && /Money needed at 60/i.test(t), t.slice(0, 900));
+  await p.click('[data-testid="ret-cushion-small"]'); await p.waitForTimeout(300);
+  d = await stored(); g = d.goals.find((x) => x.name === "Retire at 60");
+  ok("trying a small cushion saves nothing until Save", !!(await p.$('[data-testid="goal-savebar"]')) && g.retirement.cushion === "big", g.retirement);
+  await p.click('[data-testid="goal-savebar-save"]'); await p.waitForTimeout(700);
+  d = await stored(); g = d.goals.find((x) => x.name === "Retire at 60");
+  ok("saving a small cushion lowers the pot and keeps the block in step", g && Math.abs(g.costToday - 77252434) < 3000 && g.retirement.cushion === "small" && g.retirement.withdrawalRatePct === 4, g);
+  await slideR("#rp-i1", 8); await p.waitForTimeout(300); await p.click('[data-testid="goal-savebar-save"]'); await p.waitForTimeout(700);
+  d = await stored(); g = d.goals.find((x) => x.name === "Retire at 60");
+  ok("changing the price rise re-works the retirement pot and marks the rate as the person's own", g && g.inflationRate === 8 && g.retirement.inflationPct === 8 && g.costToday > 77252434 * 1.3 && g.inflationIsSuggested === false, g && [g.inflationRate, g.retirement && g.retirement.inflationPct, g.costToday, g.inflationIsSuggested]);
+  console.log(fail ? "\nFAILED" : "\nALL PASSED"); await b.close(); process.exit(fail ? 1 : 0);
+})();

@@ -1,0 +1,66 @@
+{
+  "document_type": "epf_passbook",
+  "pages_in_document": 1,
+  "establishment_id": "TEST000000000",
+  "establishment_name": "SAMPLE EMPLOYER PRIVATE LIMITED",
+  "member_id": "TESTX00000000000000001",
+  "member_name": "SAMPLE MEMBER",
+  "uan": "100000000001",
+  "financial_year": "2022-2023",
+  "printed_on": "2026-08-12",
+  "opening": {
+    "upto_date": "2022-03-31",
+    "employee": 1341446,
+    "employer": 1138817,
+    "pension": 127591,
+    "quote": "OB Int. Updated upto 31/03/2022 13,41,446 11,38,817 1,27,591"
+  },
+  "lines": [
+    {
+      "wage_month": "2022-06",
+      "date": "2022-07-15",
+      "type": "DR",
+      "particulars": "Claim",
+      "wages_epf": 0,
+      "wages_eps": 0,
+      "employee": 1368610,
+      "employer": 1161878,
+      "pension": 0,
+      "page": 1
+    }
+  ],
+  "year_totals": {
+    "contributions": {
+      "employee": 0,
+      "employer": 0,
+      "pension": 0
+    },
+    "transfer_ins": {
+      "employee": 0,
+      "employer": 0,
+      "pension": 0
+    },
+    "withdrawals": {
+      "employee": 1368610,
+      "employer": 1161878,
+      "pension": 0
+    },
+    "quote": "Total Withdrawals for the year [ 2022 ] 13,68,610 11,61,878 0"
+  },
+  "interest": {
+    "printed": true,
+    "upto_date": "2023-03-31",
+    "employee": 27164,
+    "employer": 23061,
+    "pension": 0,
+    "quote": "Int. Updated upto 31/03/2023 27,164 23,061 0"
+  },
+  "closing": {
+    "as_on_date": "2023-03-31",
+    "employee": 0,
+    "employer": 0,
+    "pension": 127591,
+    "quote": "Closing Balance as on 31/03/2023 0 0 1,27,591"
+  },
+  "not_found": []
+}

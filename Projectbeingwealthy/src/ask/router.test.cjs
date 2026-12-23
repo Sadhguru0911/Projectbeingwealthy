@@ -1,0 +1,50 @@
+/** Tests for router.js, askPrompts.js and finalizeStructured. Run: node src/ask/router.test.cjs */
+(async () => {
+  const R = await import("./router.js"); const A = await import("./askPrompts.js"); const N = await import("./numberCheck.js");
+  let pass = 0, fail = 0;
+  const check = (l, a, e) => { const ok = JSON.stringify(a) === JSON.stringify(e); ok ? pass++ : (fail++, console.log("FAIL:", l, "\n  expected:", JSON.stringify(e), "\n  actual:  ", JSON.stringify(a))); };
+  const cats = ["Food", "Rent", "Groceries", "Fuel"];
+  const pick = (q) => { const r = R.routeLocal(q, cats); return r && [r.intent, r.persona, r.params]; };
+  check("afford with amount", pick("Can I afford ₹50,000 for a phone?"), ["afford-amount", "cfo", { amount: 50000 }]);
+  check("afford with k", R.parseAmount("should I buy a 40k laptop"), 40000);
+  check("year is not money", R.parseAmount("what did I spend in 2025"), null);
+  check("lakh", R.parseAmount("I want to spend 2 lakh"), 200000);
+  check("goal", pick("how is my goal doing"), ["goal-tracking", "cfo", {}]);
+  check("category beats generic spend", pick("why did my food spending go up"), ["category-spend", "analyst", { category: "Food" }]);
+  check("leaks", pick("where am I wasting money"), ["financial-leaks", "analyst", {}]);
+  check("savings rate", pick("my savings rate dropped, why"), ["savings-rate-fell", "analyst", {}]);
+  check("expenses up", pick("why are my expenses higher"), ["expenses-increased", "analyst", {}]);
+  check("unrelated is not routed", pick("what is the capital of France"), null);
+  check("read route rejects unknown intent", R.readRoute({ intent: "tell-joke" }, cats), null);
+  check("read route needs a known category", R.readRoute({ intent: "category-spend", category: "Yachts" }, cats), null);
+  check("read route accepts a known category, any case", R.readRoute({ intent: "category-spend", category: "fuel" }, cats).params, { category: "Fuel" });
+  check("prompt carries question, date and category names only", R.routePrompt("hello", cats, "2026-10-10").includes("Food, Rent, Groceries, Fuel"), true);
+  let r = await R.resolveRoute("what is the capital of France", { categories: cats, classify: async () => ({ intent: "none" }), today: "2026-10-10" });
+  check("AI says none -> no intent", r.intent, null);
+  r = await R.resolveRoute("is my money working hard enough", { categories: cats, classify: async () => ({ intent: "investing-consistency" }), today: "2026-10-10" });
+  check("AI step used when rules cannot tell", [r.intent, r.source, !!r.sent], ["investing-consistency", "ai", true]);
+  r = await R.resolveRoute("is my money working hard enough", { categories: cats });
+  check("no key: unrouted", r.intent, null);
+  r = await R.resolveRoute("why did my food spending go up", { categories: cats, forcedPersona: "cfo" });
+  check("override changes voice, not data", [r.intent, r.persona], ["category-spend", "cfo"]);
+  r = await R.resolveRoute("can I afford a new phone", { categories: cats });
+  check("afford without an amount asks for one", r.needsAmount, true);
+  r = await R.resolveRoute("anything", { categories: cats, classify: async () => { throw new Error("x"); } });
+  check("AI failure -> unrouted, no crash", r.intent, null);
+
+  const pack = { asOf: "2026-10-10", stale: false, coverage: null, metrics: { cash_today: { id: "cash_today", label: "Cash", value: 641792, unit: "inr", definition: "d" } }, missing: [], rules: [], openQuestions: [] };
+  const p0 = A.buildPersonaPrompt("analyst", "Q?", { a: 1 });
+  check("without a pack the prompt has no core facts", p0.includes("CORE FACTS"), false);
+  const p1 = A.buildPersonaPrompt("cfo", "Q?", { a: 1 }, pack);
+  check("with a pack: facts, rule and bundle are all in the prompt", [p1.includes("CORE FACTS"), p1.includes("{{metric_id}}"), p1.includes("Money Coach"), p1.includes('"a": 1')], [true, true, true, true]);
+  check("bundle numbers collected", A.bundleNumbers({ a: 1, b: [{ c: 2.5 }], d: "x" }), [1, 2.5]);
+
+  const s = { answer: "You have {{cash_today}} and spent ₹12,340 on Food.", evidence: ["Food was ₹12,340", "Up 18% on last month"] };
+  let f = N.finalizeStructured(s, pack, "why", [12340, 18]);
+  check("references filled, bundle numbers allowed", [f.ok, f.structured.answer], [true, "You have ₹6,41,792 and spent ₹12,340 on Food."]);
+  f = N.finalizeStructured({ answer: "You spent ₹99,999." }, pack, "why", [12340]);
+  check("an invented number is flagged", [f.ok, f.problems.unknownNumbers], [false, ["₹99,999"]]);
+  f = N.finalizeStructured({ answer: "Over 3 months it was {{nope}}." }, pack, "why", []);
+  check("unknown reference flagged, small count ignored", [f.ok, f.problems.unknownRefs, f.problems.unknownNumbers], [false, ["nope"], []]);
+  console.log(pass + " passed, " + fail + " failed"); process.exit(fail ? 1 : 0);
+})();
